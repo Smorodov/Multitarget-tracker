@@ -2176,3 +2176,410 @@ yolo11m/x, порог conf); на VisDrone отрицательный MOTA — �
 
 ---
 
+### M2 (этап «Архитектурный рефакторинг»). Python: pybind11 v2.11+, numpy-владение, `pyproject.toml`, типизация/докстринги
+
+**Задача:** закрыть Python-пункт этапа M2 (`docs/roadmap.md`, раздел 5):
+обновлённый pybind11, корректное владение numpy-буферами в обе стороны
+границы, `pyproject.toml` и типизация/докстринги публичного API.
+
+**Состояние до правки (2026-11-19):**
+
+* `thirdparty/pybind11` — 2.13.6 (≥ 2.11, требование уже выполнено);
+* `pyproject.toml` — есть (PEP 517, `setuptools>=64`, `wheel`), добавлен в H16;
+* кастер `cv::Mat`: `cast` копировал данные (C14), а `load` оборачивал
+  `info.ptr` без владения — `cv::Mat` не удерживал numpy-массив, и буфер мог
+  быть освобождён, пока трекер/детектор ещё ссылается на кадр или ROI;
+* `.pyi`-стабов и type hints не было; докстринги — только у `m.doc()` и
+  трёх свободных функций.
+
+**Сделано (2026-11-19):**
+
+1. `src/python_bind/mtracker.cpp`, `type_caster<cv::Mat>::load` — данные
+   numpy-массива копируются в собственный `cv::Mat` (`.clone()`): `cv::Mat`
+   больше не зависит от времени жизни Python-объекта, а `UMat`, полученный
+   из такого `Mat`, разделяет уже принадлежащий C++ буфер. Обе стороны
+   границы (numpy → C++ и C++ → numpy) копируют данные — ownership определён
+   однозначно.
+2. `src/python_bind/pymtracking.pyi` — type stubs публичного API (`KeyVal`,
+   `TrackerSettings`, `MTracker` с вложенными enum'ами, `BaseDetector` /
+   `MotionDetector`, `TrackingObject`, `CRegion`, `CvRect`, `CvRRect`,
+   свободные функции; кадры — `numpy.ndarray`).
+3. `src/python_bind/mtracker.cpp` — докстринги всех классов, методов,
+   свойств и значений enum'ов; `m.doc()` описывает формат кадров и
+   семантику копирования. Учтено, что pybind11 принимает строковый литерал
+   и для `class_`/`enum_`, а `py::doc(...)` для класса молча игнорируется:
+   в 2.13.6 `process_attribute<doc>` задаёт только `function_record::doc`,
+   но не `type_record::doc`.
+4. `setup.py` — `pymtracking.pyi` копируется в каталог сборки рядом с
+   расширением, поэтому попадает и в wheel, и в `pip install .`.
+
+**Проверка (локально, MSVC 17.14, Python 3.10.11):**
+
+* `cmake --build . --target pymtracking --config Release` — компиляция и
+  линковка проходят;
+* smoke-тест: import, `__doc__` классов/методов, numpy round-trip через
+  `passthru`, `MotionDetector.Detect` и `MTracker.Update` на numpy-кадре,
+  освобождение исходного массива сразу после конструктора детектора — OK;
+* `mypy 2.4.1` по стабу и по типизированному consumer-скрипту
+  (`MYPYPATH=src/python_bind`) — 0 ошибок.
+
+---
+
+### M25. Единицы `TrackingObject::m_velocity`
+
+**Где:** `src/Tracker/trajectory.h:207`, `src/Tracker/Kalman.cpp` (`GetVelocity`).
+
+**Проблема:** поле документировано как «pixels/sec», но это приращение
+позиции за **шаг фильтра**. `TKalmanFilter::Update` вызывается раз в кадр,
+а `delta_time` — настраиваемый параметр (по умолчанию `0.4`), не реальный
+интервал между кадрами. Метрическая скорость — отдельное поле
+`TrackingObject::m_speedMps` (ENU, м/с), считается по времени кадров.
+
+**Сделано (2026-11-19):**
+* `trajectory.h` — комментарий `m_velocity` исправлен на «displacement per
+  filter step (dt units), not pixels/sec»;
+* `docs/architecture.md` §6.5 — раздел «Единицы»: `dt` = шаг фильтра,
+  `m_velocity` = пиксели/шаг, `m_speedMps` = м/с;
+* README — уточнён тип/единицы скорости.
+
+Переименование в `m_velocityPerStep` не выполнялось (публичный API/биндинги);
+семантика зафиксирована документацией.
+
+---
+
+### M28. `CreateLinear(RotatedRect)` резервирует не тот вектор
+
+**Где:** `src/Tracker/Kalman.cpp` (`CreateLinear(cv::RotatedRect, ...)`).
+
+**Проблема:** `m_initialRects.reserve(MIN_INIT_VALS)` вместо
+`m_initialRRects` — copy-paste, безвредно (меняется capacity, не size), но
+вводит в заблуждение и скрывает ошибку при будущем изменении.
+
+**Сделано (2026-11-19):** `m_initialRRects.reserve(MIN_INIT_VALS)`.
+Проверено инициализацией rrect по двум точкам в `build/phase1_test`.
+
+---
+
+### M29. `transitionMatrix(3,7) = dt/10` в rect CV-модели
+
+**Где:** `src/Tracker/Kalman.cpp` (`CreateLinear(cv::Rect_<track_t>, ...)`).
+
+**Проблема:** связка `height <- vh` масштабирована как `dt/10`, в отличие от
+остальных состояний; процессная ковариация при этом рассчитана на полный
+`dt`. Влияние ограничено первым предсказанием: первая inertia-коррекция
+перезаписывает `(3,7)` на `dt`.
+
+**Сделано (2026-11-19):** `dt/10` заменено на `m_deltaTime`; модель
+согласована. Проверено `build/h2_test` (rect CV) и `build/h6_test` (rect CA).
+
+---
+
+### M30. Средний угол при инициализации rrect-модели
+
+**Где:** `src/Tracker/Kalman.cpp` (`Update(cv::RotatedRect, ...)`).
+
+**Проблема:** среднее арифметическое углов неверно у разрыва ±90°: `89°` и
+`-89°` давали `0°` вместо `90°`; при повороте объекта фильтр стартовал с
+неверной ориентации.
+
+**Сделано (2026-11-19):** круговое среднее через `(sin 2θ, cos 2θ)` с периодом
+180° (`CircularMeanHalfTurnDeg`). Дополнительно измерение угла разворачивается
+на кратные 180° к предсказанию перед `correct()`, а наружу угол отдаётся в
+`(-90, 90]` (`NormalizeRotatedRectAngle`). Проверено `build/phase1_test`:
+`(89, -89) -> 90`, переход через ±90° не даёт скачка.
+
+---
+
+### M3 (этап «Функциональное развитие»). Полноценная поддержка `FilterRRect`
+
+**Задача:** закрыть пункт M3 `docs/roadmap.md` — поддержать для `FilterRRect`
+все модели Калмана, а не только `KalmanLinear` без ускорения.
+
+**Состояние до правки:** `CreateLinearAcceleration(RotatedRect)` и
+`CreateUnscented/AugmentedUnscented(RotatedRect)` — заглушки с сообщением в
+`stderr`; `CheckFilterModel` отвергал `FilterRRect` + acceleration/UKF;
+инициализация угла — арифметическое среднее; `GetRRectPrediction` для UKF
+читал `w,h,angle` из индексов 2,3,4 (неверно для UKF-раскладки).
+
+**Сделано (2026-11-19), три этапа:**
+
+1. **Linear rrect + acceleration.** 15-мерная CA-модель
+   `[x,y,w,h,angle, vx..vangle, ax..aangle]`; общие
+   `MakeAccelerationTransition`/`MakeAccelerationProcessNoise` (белый шум
+   ускорения `G=[dt²/2, dt, 1]` вместо «растянутого CV-шума»); M28–M30;
+   инициализация по двум точкам конечной разностью — `get_lin_regress_params`
+   удалена (она вырождалась в `v = p1 − p0`).
+2. **UKF/AUKF rrect.** 10-мерное состояние
+   `[x,y,vx,vy,ax,ay,w,h,angle,vangle]`, 5 измерений; `AcceleratedModel`
+   обобщён на `UkfModelKind::{Point,Rect,RRect}`; исправлен «двойной шаг» в
+   `measurementFunction` (`h(x)` больше не проектирует состояние на `dt`
+   повторно — раньше фильтр корректировался по позиции на шаг впереди
+   измерения); process noise point UKF/AUKF поднят с `1e-14` до `1e-3`
+   (иначе Cholesky расширенной ковариации давал NaN: `success` в OpenCV не
+   проверяется).
+3. **Интеграция.** `CTrack::KalmanPredictRect` для `FilterRRect` вызывает
+   `GetRRectPrediction()` и публикует предсказание; потерянный кадр — чистое
+   предсказание; внешний bbox-трекер даёт только центр (размер/угол — из
+   предсказания); `GetPredictionAndInnovCov` реализован для UKF через матрицу
+   селекции `H` (Mahalanobis работает для UKF rrect); `CheckFilterModel`
+   принимает все комбинации.
+
+**Проверка (локально, MSVC 17.14, OpenCV 4.14 contrib, `USE_OCV_UKF=ON`):**
+
+* `build/phase1_test` — linear rrect CV/CA, индексы скорости, круговое среднее,
+  переход через ±90°;
+* `build/phase2_test` — UKF/AUKF point/rect/rrect: предсказание (double-step
+  fixed), размеры/угол, ±90°, стабильность 40 кадров;
+* `build/phase3_test` — потерянный кадр = предсказание для всех rrect-моделей,
+  `GetPredictionAndInnovCov` (S = 2×2/4×4/5×5), end-to-end `CTrack`;
+* sensitivity: возврат старого `measurementFunction` даёт предсказание на шаг
+  назад; возврат старого `KalmanPredictRect` даёт ~61 вместо 70 на потерянном
+  кадре — тесты падают;
+* регрессия `h2`, `h5`, `h6`, `phase1`, `phase2`, `phase3` — exit=0;
+  `mtracking`, `MultitargetTracker`, `AsyncDetector` собираются.
+
+**Осталось (вне карточки):** полный регресс на OBB-видео (MOTA/IDF1) —
+интеграционный прогон с детектором и GT; KCF-путь на реальном кадре не покрыт
+автотестом (нужна текстурированная сцена).
+
+---
+
+## P2 — надёжность/численные методы (исправлено 2026-11-27)
+
+Пункты M7, M9–M11, M13–M15, M46, M47 из `docs/roadmap.md`.
+
+### M7. `nms*`: деление на нулевую площадь объединения
+
+**Где:** `src/mtracking/nms.h` (`nms`, `nms2`, `nms3`).
+
+**Симптом:** `intArea / unionArea` при `unionArea == 0` (два вырожденных
+прямоугольника) даёт `NaN`; сравнение `overlap > thresh` с `NaN` всегда
+ложно, NMS/сопоставление работают непредсказуемо.
+
+**Исправление:** `overlap = unionArea > 0 ? intArea / unionArea : 0.f`
+во всех трёх функциях.
+
+---
+
+### M9. `IsRobust` при пустой траектории
+
+**Где:** `src/Tracker/trajectory.h`.
+
+**Симптом:** `GetRawCount(m_trace.size() - 1)` при `size() == 0` — underflow
+в `size_t`; `... / static_cast<float>(0)` — `0/0` → `NaN`; при нулевой высоте
+`m_rrect` — деление на 0 в `sizeRatio`.
+
+**Исправление:** размер траектории кэшируется, `size()-1` под гардом
+`traceSize > 0`; деление `width/height` — под гардом `height > 0`
+(иначе `m_lastRobust = false`); `minTraceSize` клэмпится к 0.
+
+---
+
+### M10. `LeastSquarespoly2` / `LeastSquares2`
+
+**Где:** `src/Tracker/trajectory.h`.
+
+**Симптом:** параметр `count` использовался как конечный индекс
+`for (i = posFrom; i < count; ...)`; при `count > m_trace.size()` —
+`std::out_of_range` из `m_trace.at(i)`. В `LeastSquares2` `sqrt(variance)`
+при округлении мог получить отрицательное значение → `NaN`.
+
+**Исправление:** `count` клэмпится к `m_trace.size()` (и `posFrom >= end`
+даёт нулевые коэффициенты вместо OOB); дисперсия перед `sqrt` клэмпится
+к `>= 0`.
+
+---
+
+### M11. `UpdateIgnoreMask`: отрицательный ROI
+
+**Где:** `src/Detector/BaseDetector.h`.
+
+**Симптом:** для ROI, целиком вышедшего за кадр, `Clamp` делал
+`size += v` при `v < 0` и мог получить отрицательный `width/height`;
+`m_ignoreMask(roiRect) = 0` бросает `cv::Exception`.
+
+**Исправление:** `Clamp` обнуляет неположительный размер, а перед записью
+проверяется `roiRect.width >= 1 && roiRect.height >= 1` (иначе выход).
+
+---
+
+### M13. `std::stoi/stof` по INI/KeyVal
+
+**Где:** `BackgroundSubtract.cpp`, `MotionDetector.cpp`,
+`OCVDNNDetector.cpp`, `ONNXTensorRTDetector.cpp`.
+
+**Симптом:** `std::stoi/stof/stoul` на битом значении INI бросает
+`std::invalid_argument`/`std::out_of_range`; исключение уходило из `Init()` и
+завершало процесс.
+
+**Исправление:** значения парсятся через локальные `ParseIntSafe`/
+`ParseFloatSafe`/`ParseSizeSafe` (try/catch + сообщение в `stderr`), при
+ошибке остаётся прежнее/дефолтное значение. `TrackerSettings.cpp` не менялся:
+`INIReader` использует `strtod` и не бросает.
+
+---
+
+### M14. `ResultsLog`: деление на `m_writeEachNFrame`
+
+**Где:** `example/FileLogger.h`.
+
+**Симптом:** при `write_n_frame = 0` условие `frame.first % m_writeEachNFrame`
+делит на 0.
+
+**Исправление:** в конструкторе `m_writeEachNFrame = std::max(1, writeEachNFrame)`.
+
+---
+
+### M15. `VideoExample`: отсутствующий `logs/`
+
+**Где:** `example/VideoExample.cpp`.
+
+**Симптом:** `rotating_file_sink_mt("logs/...")` при отсутствующем или
+незаписываемом каталоге `logs/` бросает исключение из конструктора примера.
+
+**Исправление:** `fs::create_directories("logs", ec)` + создание file-sink под
+`try/catch`; при ошибке логгер продолжает работать с консольным sink (как в
+`async_detector`).
+
+---
+
+### M46. `OCVDNNDetector`: авто-определение входа по 4D-выходу
+
+**Где:** `src/Detector/OCVDNNDetector.cpp`.
+
+**Симптом:** `getLayerShapes()` отдаёт формы выходных тензоров; для
+`DetectionOutput` это `[1,1,N,7]`, и `m_inWidth/Height = outputs[0][3]/[2]`
+получали `7`/`N` вместо размера сети.
+
+**Исправление:** входной размер выводится из формы только для похожего на
+NCHW изображение тензора (rank 4, batch 1, 1 или 3 канала, размеры `>= 32`);
+`DetectionOutput` исключается явно (`m_outLayerTypes[0]`), иначе остаются
+значения из конфига/дефолт 608.
+
+---
+
+### M47. `YoloONNX::VerifyOutputAspectRatio`: удаление имён выходов
+
+**Где:** `src/Detector/tensorrt_onnx/YoloONNX.cpp`.
+
+**Симптом:** при `nullptr`-буфере имя выхода удалялось из
+`m_params.m_outputTensorNames`, но `m_outpuDims` (индексируется по позиции и не
+связан с именами) не менялся → `GetResult` читал размерности/данные чужого
+тензора.
+
+**Исправление:** имена больше не удаляются; `nullptr`-буфер логируется и
+кадр пропускается (`return false`), список выходов остаётся согласованным с
+`m_outpuDims`.
+
+---
+
+**Проверка (2026-11-27, MSVC 17.14, конфигурация `build/`):**
+`mtracking`, `mdetection`, `yolo_rt_lib`, `MultitargetTracker`, `AsyncDetector`,
+`pymtracking` собираются в `Release` без ошибок.
+
+---
+
+## P2 — результат/надёжность (исправлено 2026-11-27)
+
+Пункты M6, M8, M12, M16–M19 из `docs/roadmap.md`.
+
+### M6. `DrawFilledRect`: 4-канальный кадр и арифметика указателя
+
+**Где:** `src/mtracking/defines.h`.
+
+**Симптом:** `int color[3]` при цикле по `nchans` читал `color[3]` за границей
+для BGRA-кадра; `ptr = frame.ptr(y) + nchans * rect.x` при `rect.x < 0` или
+`rect.x >= cols` давал указатель вне строки, а смещение не совпадало с
+клэмпленной координатой `x`.
+
+**Исправление:** `color[4]` из `cv::Scalar` (с `cl[3]`), индекс клэмпится
+`(i < 4) ? i : 3`; указатель стартует с `x0 = max(0, rect.x)`, границы
+клэмпятся к `frame.cols/rows`.
+
+---
+
+### M8. `WidthDist`/`HeightDist`: деление на 0
+
+**Где:** `src/Tracker/track.cpp`.
+
+**Симптом:** при нулевом размере `min/max` давало `0/0` → `NaN` в матрице
+стоимости `DistRects`.
+
+**Исправление:** при `max(w1, w2) <= 0` (и аналогично для высоты) возвращается
+`0`; иначе `min/max`.
+
+---
+
+### M12. `BackgroundSubtract::Init`: «успех» после fallback
+
+**Где:** `src/Detector/BackgroundSubtract.cpp`.
+
+**Симптом:** при недоступном в сборке алгоритме `Init` переключал тип на VIBE
+и возвращал `true`; сам VIBE при этом не создавался (`m_modelVibe == nullptr`),
+т.е. последующий `Subtract` падал. Ошибка была не видна вызывающему.
+
+**Исправление:** при недоступном/неизвестном алгоритме выставляется
+`ALG_VIBE`, выполняется реальная инициализация VIBE (retry-цикл) и `Init`
+возвращает `false` — вызывающий видит, что запрошенный алгоритм недоступен.
+
+---
+
+### M16. `CarsCounting::RemoveLine`: всегда `false`
+
+**Где:** `example/CarsCounting.cpp`.
+
+**Симптом:** метод удалял линию из `m_lines`, но безусловно возвращал `false`.
+
+**Исправление:** возвращает `true`, если хотя бы одна линия с `lineUid`
+удалена.
+
+---
+
+### M17. `Pix2MapParams`/`GeoParams`: неинициализированные матрицы
+
+**Где:** `example/CarsCounting.h`.
+
+**Симптом:** `cv::Matx` по умолчанию не инициализируется; при неудачном
+`Init`/`SetKeyPoints` `m_toPix`/`m_toGround` содержали мусор (чтение
+неинициализированной памяти, если их использовать до проверки `m_valid`).
+
+**Исправление:** матрицы инициализированы
+`cv::Matx<double, 3, 3>::eye()`; `Pix2MapParams::Ground2Pix` уже отсекает
+`!m_valid`.
+
+---
+
+### M18. `VideoExample::AsyncProcess`: батч > 1
+
+**Где:** `example/VideoExample.cpp`.
+
+**Симптом:** в цикле отрисовки после `cv::waitKey` стоял `else break;` —
+любой «не-`m`»/«не-Esc» кадр (включая отсутствие нажатия) прерывал цикл,
+поэтому при `batch_size > 1` и `m_noShow == false` отображался/писался только
+первый кадр батча.
+
+**Исправление:** `else break;` удалён — обрабатываются все кадры батча, как в
+`SyncProcess`.
+
+---
+
+### M19. `AsyncDetector`: измерялось ожидание, а не обработка
+
+**Где:** `async_detector/AsyncDetector.{h,cpp}`.
+
+**Симптом:** `allTime`/`currTime` считались как `t2 - t1` (ожидание внутри
+`GetFirstProcessedFrame`) и `t2 - m_dt` (латентность с момента захвата), а не
+время детекции/трекинга.
+
+**Исправление:** `FrameInfo` получил `m_detectDt`/`m_trackDt`, замеряемые в
+`DetectThread` (`detector->Detect`) и `TrackingThread` (`Update`+`GetTracks`);
+`Process` суммирует их в `processDt` для `allTime`/`currTime`, лог переименован
+в «algorithms time».
+
+---
+
+**Проверка (2026-11-27, MSVC 17.14, конфигурация `build/`):**
+`mtracking`, `mdetection`, `yolo_rt_lib`, `MultitargetTracker`, `AsyncDetector`,
+`pymtracking` собираются в `Release` без ошибок.
+
+---

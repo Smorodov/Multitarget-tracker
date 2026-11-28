@@ -11,6 +11,7 @@
 ```text
 кадр -> детектор (движение / OpenCV DNN / TensorRT) -> регионы (CRegion)
       -> трекер (сопоставление + фильтр Калмана + траектория) -> TrackingObject
+      -> [постпроцессор: классификация кропов + VSR, OOD-фильтр] (опционально)
       -> визуализация / логи / подсчёт / геопривязка
 ```
 
@@ -106,6 +107,8 @@ graph TD
     APP1 --> SPD[spdlog]
     APP2 --> SPD
     APP1 --> GEO[GeographicLib optional]
+    APP1 --> PP[TrackPostProcessor + YoloCls, USE_VSR]
+    PP --> VSR[vsr_inference + TensorRT/CUDA]
     PY --> PB[pybind11]
 ```
 
@@ -120,6 +123,11 @@ graph TD
 * **Детекторы** не зависят от трекера, но зависят от `src/mtracking`.
 * **`example`** и **`async_detector`** знают детали обеих библиотек (включая
   `FrameInfo`, `Frame`, логгеры), т.е. приложения тесно связаны с реализацией.
+* **Постпроцессор треков** (`example/TrackPostProcessor.*` + `example/YoloCls.*`)
+  — отдельный слой только в `example/` (опция `USE_VSR`): после трекера он
+  классифицирует кропы объектов закрытым классификатором (raw или
+  VSR-восстановленным) и фильтрует ложные сработки по MSP. В `async_detector`
+  и `pymtracking` он не включён.
 * **`tensorrt_onnx`** — по сути отдельный вендоренный SDK (включая
   `common/sample*.cpp` из TensorRT samples), живущий внутри `src/Detector`.
 
@@ -162,6 +170,7 @@ graph TD
 | `USE_OCV_UKF` | OFF | Unscented Kalman из contrib |
 | `USE_OCV_EMBEDDINGS` | ON | ReID-эмбеддинги через `cv::dnn` |
 | `USE_CLIP` | OFF | классификация в примере motion через внешний пакет `ruCLIP` (`find_package(ruCLIP CONFIG)`, цель `ruclip::ruclip`) |
+| `USE_VSR` | OFF | постпроцессор треков в `example/`: классификатор (`YoloCls`) по raw/VSR-восстановленным кропам + OOD-фильтр; требует внешний пакет `vsr::vsr_inference` и TensorRT/CUDA (`-DVSR_INFERENCE_DIR=…`) |
 | `USE_GEOGRAPHICLIB` | OFF | `GeographicLib::LocalCartesian` для ENU |
 | `SILENT_WORK` | OFF | вырезает `imshow`/`waitKey` |
 
@@ -286,7 +295,10 @@ class BaseTracker {
 ```text
 1. (опционально) CalcEmbeddins: гистограммы и ReID-эмбеддинги для всех
    регионов; в IoU-only режиме (ни Hist, ни FeatureCos) пропускается,
-   буфер переиспользуется между кадрами (roadmap M3)
+   буфер переиспользуется между кадрами (roadmap M3). Кропы группируются по
+   модели и считаются одним батчем на модель; на CPU действует бюджет
+   (`cpu_max_objects`/`cpu_interval`), а в трек добавляется только качественный
+   эмбеддинг.
 2. для каждого трека: KalmanPredictPoint()/KalmanPredictRect()
 3. CreateDistaceMatrix: cost[track][region] = сумма взвешенных метрик
 4. ShortPathCalculator::Solve -> assignmentT2R
@@ -307,7 +319,9 @@ class BaseTracker {
 ### 6.3 Метрики расстояния
 
 Веса задаются массивом `m_distType[DistType]`, сумма должна быть равна 1
-(`CheckDistance`/`SetDistances`). В `CreateDistaceMatrix`:
+(`CheckDistance`/`SetDistances`). В INI можно задать один тип метрики
+(`distance_type`) или явные веса всех семи метрик
+(`tracking.distance_weights = 0;0;0.5;0;0.5;0;0`). В `CreateDistaceMatrix`:
 
 | Метрика | Источник | Примечание |
 |---|---|---|
@@ -315,12 +329,50 @@ class BaseTracker {
 | `DistRects` | эллипс + отношение ширины/высоты | |
 | `DistJaccard` | IoU bounding rect | |
 | `DistHist` | `cv::compareHist(BHATTACHARYYA)` | ROI пересекается с кадром; при отсутствии/несовпадении гистограмм расстояние = 1 |
-| `DistFeatureCos` | косинус ReID-эмбеддингов | ROI клэмпится к кадру |
-| `DistMahalanobis` | `cv::Mahalanobis` | |
+| `DistFeatureCos` | косинус ReID-эмбеддингов | ROI клэмпится к кадру; сравниваются только эмбеддинги одной модели |
+| `DistMahalanobis` | `cv::Mahalanobis` | S = H·P·Hᵀ + R; для UKF/AUKF — через матрицу селекции H |
 | `DistLocalCartesian` | евклид в ENU, метры | порог `m_distThresLocalCartesian` |
 
 Дополнительно проверяется совместимость типов (`CheckType` + `m_nearTypes`):
 несовместимая пара получает `maxPossibleCost`.
+
+### 6.3.1 ReID-слой
+
+ReID реализован в `src/Tracker/EmbeddingsCalculator.hpp` и
+`CTracker::CalcEmbeddins` (`src/Tracker/BaseTracker.cpp`). Модели
+описываются `TrackerSettings::EmbeddingParams`, глобальная политика —
+`TrackerSettings::ReIdSettings`; INI-секции: `[reid]` и `[reid_<name>]`.
+
+* **Несколько моделей/типов.** Одна модель может обслуживать несколько
+  типов (например, `car/bus/truck/vehicle`), один тип — только одну модель.
+  Модели дедуплицируются по пути, input size, mean/std, channel order и
+  backend. Каждый эмбеддинг получает `modelId`; сравнение эмбеддингов разных
+  моделей запрещено.
+* **Препроцессинг.** `EmbeddingModelDesc` задаёт input size, per-channel
+  mean/std, `swapRB` и backend. `blobFromImages` строит батч, после чего
+  применяется `(x/255 - mean) / std`. Без этого OSNet/ResNet-эмбеддинги
+  заметно деградируют.
+* **Батч.** `CTracker` группирует кропы по `modelId` и вызывает
+  `EmbeddingsCalculator::Extract`; `max_batch` режет большие группы на чанки.
+  `EmbeddingsCalculator` сам откатывается на по-кроповый инференс, если
+  модель экспортирована с фиксированным batch (старый OSNet с
+  `Reshape [1, -1]`). Для OSNet используйте
+  `data/reid/osnet_x0_25_msmt17_batch.onnx` или
+  `tools/patch_reid_dynamic_batch.py`.
+* **GPU/CPU.** `backend = cuda_fp16` использует `DNN_BACKEND_CUDA` +
+  `DNN_TARGET_CUDA_FP16`, если OpenCV собран с CUDA; иначе — CPU с
+  предупреждением. На CPU действуют `cpu_max_objects` (при превышении ReID
+  для модели пропускается) и `cpu_interval` (ReID считается раз в N кадров).
+  GPU не throttle-ится.
+* **Галерея трека.** `CTrack` хранит ограниченную галерею последних
+  эмбеддингов (`gallery_size`), а не один последний вектор. `CalcCosine`
+  возвращает минимальное косинусное расстояние до галереи; пустой/некачественный
+  кроп не стирает историю. Обновление галереи проходит через quality gate
+  (`quality_gate`, `min_quality`); quality score учитывает размер кропа,
+  обрезание границей кадра, резкость и confidence детектора.
+* **Экспорт.** `res50_256x256.onnx` имеет dynamic batch и выход
+  `[N,1,2048]`; `EmbeddingsCalculator` приводит выход к `[N,D]` и
+  L2-нормализует каждую строку.
 
 ### 6.4 Решатели задачи назначения
 
@@ -343,20 +395,55 @@ class BaseTracker {
 | point, const acceleration | x, y, vx, vy, ax, ay | x, y |
 | rect, const velocity | x, y, w, h, vx, vy, vw, vh | x, y, w, h |
 | rect, const acceleration | x, y, w, h, vx, vy, vw, vh, ax, ay, aw, ah | x, y, w, h |
-| rrect, const velocity | x, y, w, h, angle, vx, vy, vw, vh, va | x, y, w, h, angle |
-| UKF/augmented UKF | 6 (point) или 8 (rect) | 2 или 4 |
+| rrect, const velocity | x, y, w, h, angle, vx, vy, vw, vh, vangle | x, y, w, h, angle |
+| rrect, const acceleration | x, y, w, h, angle, vx, vy, vw, vh, vangle, ax, ay, aw, ah, aangle | x, y, w, h, angle |
+| UKF/AUKF point | x, y, vx, vy, ax, ay | x, y |
+| UKF/AUKF rect | x, y, vx, vy, ax, ay, w, h | x, y, w, h |
+| UKF/AUKF rrect | x, y, vx, vy, ax, ay, w, h, angle, vangle | x, y, w, h, angle |
 
-Инициализация выполняется по первым двум детекциям (линейная регрессия),
-до этого фильтр не работает и трек использует «сырые» координаты.
-Для линейной модели есть «inertia correction»: `m_deltaTime` адаптивно
-меняется в диапазоне `[dt, 2*dt]` в зависимости от невязки.
+`CheckFilterModel` (`TrackerSettings`) принимает все комбинации
+`FilterGoal` × `KalmanType` × `useAcceleration`: несовместимых больше нет
+(rrect-UKF реализован). Флаг `use_acceleration` влияет только на линейный
+фильтр; UKF/AUKF всегда оценивают ускорение.
+
+**Инициализация.** По первым двум корректным детекциям: позиция = вторая
+детекция, скорость = конечная разность `p1 − p0` (в единицах шага фильтра).
+Для rrect угол инициализируется круговым средним (период 180°).
+
+**Единицы.** `delta_time` (`dt`) — это **шаг фильтра**, а не реальные секунды:
+`Update` вызывается раз в кадр, а fps в модель не входит. Поэтому
+`TrackingObject::m_velocity` — приращение за шаг фильтра (пиксели/шаг), а не
+пиксели/сек; метрическая скорость — отдельное поле `m_speedMps` (ENU, м/с),
+которое считается по времени кадров (`CTrack::CalcSpeedMps`). Для линейной
+CV-модели есть «inertia correction»: `m_deltaTime` адаптивно меняется в
+диапазоне `[dt, 2*dt]` в зависимости от невязки.
+
+**Угол.** `cv::RotatedRect::angle` неориентированный (период 180°). Состояние
+фильтра хранит угол непрерывно; измерение разворачивается на кратные 180° к
+предсказанию перед коррекцией, а наружу угол отдаётся в `(-90, 90]`. Это
+устраняет скачок при переходе через ±90°.
+
+**Процессный шум.** CV-модели используют `G = [dt²/2, dt]`, CA-модели —
+`G = [dt²/2, dt, 1]` (белый шум ускорения). UKF/AUKF используют диагональную
+ковариацию процесса `1e-3` по всем состояниям.
+
+**Потерянные кадры.** `CTrack::KalmanPredictRect` для `FilterRRect` вызывает
+`GetRRectPrediction()` и сохраняет предсказание; на кадре без детекции это
+даёт чистое предсказание (без коррекции к устаревшему posterior). Внешний
+bbox-трекер даёт только центр: размер и угол берутся из предсказания.
+
+**Mahalanobis.** `DistMahalanobis` использует инновационную ковариацию
+`S = H·P·Hᵀ + R`; для линейного фильтра — напрямую, для UKF/AUKF — через
+матрицу селекции `H` и `getState()/getErrorCov()/getMeasurementNoiseCov()`.
 
 ### 6.6 Визуальные трекеры потерянных целей
 
-При `FilterGoal = FilterRect` и `LostTrackType != TrackNone` `CTrack` держит
-`cv::Tracker` (KCF/CSRT/DaSiamRPN/Nano/Vit). На кадре без детекции трекер
-обновляется по ROI вокруг предсказания; если IoU с детекцией < 0.5 —
-трекер переинициализируется. Требует `USE_OCV_KCF` и `opencv_contrib`.
+При `FilterGoal = FilterRect`/`FilterRRect` и `LostTrackType != TrackNone`
+`CTrack` держит `cv::Tracker` (KCF/CSRT/DaSiamRPN/Nano/Vit). На кадре без
+детекции трекер обновляется по ROI вокруг предсказания; если IoU с детекцией
+< 0.5 — трекер переинициализируется. Для `FilterRRect` bbox-трекер даёт только
+центр: размер и угол берутся из предсказания фильтра (bbox не знает поворота).
+Требует `USE_OCV_KCF` и `opencv_contrib`.
 
 ### 6.7 ByteTrack
 
@@ -451,11 +538,43 @@ ONNX/TensorRT-бэкендом не поддерживаются: `YoloONNXImpl:
 Для сегментационных моделей заполняется `Result::m_boxMask`, который затем
 попадает в `CRegion::m_boxMask` и используется при отрисовке/карте движения.
 
+### 7.5 Постпроцессор треков (классификатор + VSR)
+
+Опциональный слой **только в `example/`** (опция `USE_VSR`), работающий после
+трекера. Состоит из `TrackPostProcessor` (управление состоянием треков,
+кропы, OOD-фильтр) и `YoloCls` (минимальный TensorRT-раннер закрытого
+классификатора, например `yolo11s-cls`). На каждый кадр:
+
+1. для каждого `TrackingObject` берётся квадратное окно вокруг bbox
+   (`MakeWindow`: сторона `max(lr_size, 1.25·max(w,h))`, ограничено кадром);
+2. **variant 0** — классификация «сырого» окна; **variant 1** — окно
+   уменьшается до `lr_size`, кладётся в скользящий буфер из последних K кропов
+   трека, буфер подаётся в VSR-движок, и классифицируется средний (или
+   `vsr_target_frame`) восстановленный кадр;
+3. результат (`clsIndex`, метка, MSP = max softmax) кэшируется в состоянии
+   трека и пересчитывается раз в `recheck_interval` кадров;
+4. треки, у которых кэшированный MSP ниже `msp_threshold`, удаляются из
+   выходного вектора (ложные сработки), но внутреннее состояние трекера не
+   трогается.
+
+`YoloCls::Classify` воспроизводит препроцессинг ultralytics classify: ресайз
+до `cls_size` (bilinear), RGB, /255 (без ImageNet mean/std), вывод — softmax
+над логитами. Для variant 1 VSR-выход уже RGB, поэтому классификатор
+вызывается без swapRB; для variant 0 окно BGR — со swapRB.
+
+Раскладка VSR-графа — `[1,K,3,H,W] -> [1,K,3,4H,4W]` (планарный CHW на кадр),
+хотя заголовок `vsr_inference.h` декларирует HWC; `TrackPostProcessor`
+упаковывает/читает данные планарно (CHW) и это подтверждено проверкой формы
+в `backend_tensorrt.cpp` внешней библиотеки. Прочие параметры: `vsr_k`
+(число кадров, фиксировано в экспортированном графе), `vsr_lr_size`,
+`vsr_target_frame` (по умолчанию K/2), `min_object_side` (меньшие объекты не
+классифицируются), `dump` (опциональный CSV-дамп решений).
+
 ## 8. Конфигурация
 
 ### 8.1 INI
 
-`ParseTrackerSettings` (`src/Tracker/TrackerSettings.cpp`) читает два раздела:
+`ParseTrackerSettings` (`src/Tracker/TrackerSettings.cpp`) читает три раздела:
 
 ```ini
 [detection]
@@ -471,6 +590,11 @@ match_type, use_aceleration, delta_time, accel_noise, dist_thresh,
 local_cartesian_dist_thresh, min_area_radius_pix, min_area_radius_k,
 max_lost_time, max_trace_len, detect_abandoned, min_static_time,
 max_static_time, max_speed_for_static, bytetrack_*
+
+[postprocess]
+enable, variant, cls_engine, cls_names, cls_size, vsr_engine, vsr_k,
+vsr_lr_size, vsr_target_frame, msp_threshold, recheck_interval,
+min_object_side, dump
 ```
 
 Пустой/отсутствующий файл => `false`, используются значения по умолчанию.
@@ -501,7 +625,8 @@ INI-файлы лежат в `data/` (`settings*.ini`), часть из них �
 
 ```text
 capture -> detector.Detect(batch) -> tracker.Update(каждый кадр батча)
-        -> GetTracks -> draw/log -> VideoWriter -> imshow/waitKey
+        -> GetTracks -> [postProcess: классификация + OOD-фильтр] (USE_VSR)
+        -> draw/log -> VideoWriter -> imshow/waitKey
 ```
 
 Один поток, поддерживается батч (`--batch_size`) на уровне детектора.
@@ -510,7 +635,8 @@ capture -> detector.Detect(batch) -> tracker.Update(каждый кадр бат
 
 ```text
 [CaptureAndDetect] capture + detect -> FrameInfo[2] (double buffer)
-[main]             wait(m_captured) -> tracker.Update -> draw/write -> release
+[main]             wait(m_captured) -> tracker.Update
+                   -> [postProcess] (USE_VSR) -> draw/write -> release
 ```
 
 Синхронизация — `std::mutex` + `std::condition_variable` + `std::atomic<bool>
@@ -609,7 +735,7 @@ Python-обёртка, `async_detector`, `BUILD_CARS_COUNTING`, `BUILD_ONNX_TENS
 
 | Файл | Роль |
 |---|---|
-| `src/mtracking/defines.h` | `CRegion`, `TrackID`, enums, `Clamp`, `DrawFilledRect`, `SaveMat`, регрессия |
+| `src/mtracking/defines.h` | `CRegion`, `TrackID`, enums, `Clamp`, `DrawFilledRect`, `SaveMat` |
 | `src/mtracking/object_types.*` | глобальный реестр типов объектов |
 | `src/mtracking/nms.h` | NMS (3 варианта) |
 | `src/Tracker/BaseTracker.*` | `BaseTracker`, `CTracker`, фабрика |
@@ -628,4 +754,6 @@ Python-обёртка, `async_detector`, `BUILD_CARS_COUNTING`, `BUILD_ONNX_TENS
 | `src/Detector/ONNXTensorRTDetector.*`, `tensorrt_onnx/*` | TensorRT-детектор |
 | `src/python_bind/mtracker.cpp` | pybind11-модуль |
 | `async_detector/*` | 4-поточный пример |
+| `example/TrackPostProcessor.*` | постпроцессор треков: классификация кропов + VSR, OOD-фильтр (опция `USE_VSR`) |
+| `example/YoloCls.*` | минимальный TensorRT-раннер закрытого классификатора (`USE_VSR`) |
 | `example/*` | основное приложение, примеры, CSV/CVAT-логи |

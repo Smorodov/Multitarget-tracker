@@ -31,6 +31,7 @@ CTrack::CTrack(const CRegion& region,
       m_kalman(kalmanType, useAcceleration, deltaTime, accelNoiseMag),
       m_lastRegion(region),
       m_predictionRect(region.m_rrect),
+      m_predictedRRect(region.m_rrect),
       m_predictionPoint(region.m_rrect.center),
       m_trackID(trackID),
       m_lastDetectionTime(currTime),
@@ -87,6 +88,7 @@ CTrack::CTrack(const CRegion& region,
       m_kalman(kalmanType, useAcceleration, deltaTime, accelNoiseMag),
       m_lastRegion(region),
       m_predictionRect(region.m_rrect),
+      m_predictedRRect(region.m_rrect),
       m_predictionPoint(region.m_rrect.center),
       m_trackID(trackID),
       m_lastDetectionTime(currTime),
@@ -98,6 +100,9 @@ CTrack::CTrack(const CRegion& region,
       m_filterGoal(filterGoal)
 {
 	//std::cout << "CTrack::CTrack2: m_predictionRect: " << m_predictionRect.center << ", " << m_predictionRect.angle << ", " << m_predictionRect.size << std::endl;
+
+    if (!regionEmbedding.m_embedding.empty())
+        AddEmbedding(regionEmbedding.m_embedding, regionEmbedding.m_modelId, regionEmbedding.m_quality);
 
 	switch (filterGoal)
 	{
@@ -258,23 +263,107 @@ track_t CTrack::CalcDistHist(const RegionEmbedding& embedding) const
 ///
 std::pair<track_t, bool> CTrack::CalcCosine(const RegionEmbedding& embedding) const
 {
-	track_t res = 1;
-	if (!embedding.m_embedding.empty() && !m_regionEmbedding.m_embedding.empty())
-	{
-        cv::Mat mul = embedding.m_embedding * m_regionEmbedding.m_embedding.t();
-        res = static_cast<track_t>(1.f - mul.at<float>(0, 0));
-        if (res < 0)
-            res = 0;
-        //std::cout << "CTrack::CalcCosine: " << embedding.m_embedding.size() << " - " << m_regionEmbedding.m_embedding.size() << " = " << res << std::endl;
-        return { res, true };
-	}
-    else
+    if (embedding.m_embedding.empty() || embedding.m_modelId < 0)
+        return { 0.f, false };
+
+    if (embedding.m_modelId != m_embeddingModelId)
+        return { 0.f, false };
+
+    const cv::Mat observation = embedding.m_embedding;
+    if (observation.type() != CV_32F || observation.total() == 0)
+        return { 0.f, false };
+
+    auto Distance = [&observation](const cv::Mat& reference, track_t& distance) -> bool
     {
-        //assert(0);
-        //CV_Assert(!embedding.m_embedding.empty());
-        //CV_Assert(!m_regionEmbedding.m_embedding.empty());
-        return { (track_t)0, false };
+        if (reference.empty() || reference.type() != CV_32F ||
+            reference.total() != observation.total() ||
+            observation.rows != 1 || reference.rows != 1 ||
+            !observation.isContinuous() || !reference.isContinuous())
+        {
+            return false;
+        }
+
+        const int dim = static_cast<int>(observation.total());
+        const float* lhs = observation.ptr<float>(0);
+        const float* rhs = reference.ptr<float>(0);
+        float dot = 0.f;
+        for (int i = 0; i < dim; ++i)
+            dot += lhs[i] * rhs[i];
+
+        distance = 1.f - dot;
+        if (distance < 0.f)
+            distance = 0.f;
+        if (distance > 2.f)
+            distance = 2.f;
+        return true;
+    };
+
+    track_t best = 2.f;
+    bool found = false;
+    for (const cv::Mat& reference : m_embeddingGallery)
+    {
+        track_t distance = 0.f;
+        if (Distance(reference, distance))
+        {
+            best = std::min(best, distance);
+            found = true;
+        }
     }
+
+    // The gallery may be empty when the first crops were rejected by the
+    // quality gate; fall back to the last accepted embedding.
+    if (!found && m_regionEmbedding.m_modelId == embedding.m_modelId)
+    {
+        track_t distance = 0.f;
+        if (Distance(m_regionEmbedding.m_embedding, distance))
+        {
+            best = distance;
+            found = true;
+        }
+    }
+
+    if (!found)
+        return { 0.f, false };
+    return { best, true };
+}
+
+///
+/// \brief CTrack::AddEmbedding
+/// Add an embedding to the bounded appearance gallery. A model change resets
+/// the gallery: embeddings from different networks are not comparable.
+///
+void CTrack::AddEmbedding(const cv::Mat& embedding, int modelId, float quality)
+{
+    if (embedding.empty() || embedding.type() != CV_32F || embedding.total() == 0)
+        return;
+
+    if (modelId != m_embeddingModelId ||
+        (m_embeddingDim > 0 && embedding.total() != static_cast<size_t>(m_embeddingDim)))
+    {
+        m_embeddingGallery.clear();
+        m_embeddingModelId = modelId;
+        m_embeddingDim = static_cast<int>(embedding.total());
+    }
+
+    if (m_qualityGate && quality < m_minQuality)
+        return;
+
+    m_embeddingGallery.push_back(embedding.clone());
+    while (m_embeddingGallery.size() > std::max<size_t>(1, m_gallerySize))
+        m_embeddingGallery.pop_front();
+}
+
+///
+/// \brief CTrack::SetAppearanceParams
+///
+void CTrack::SetAppearanceParams(size_t gallerySize, bool qualityGate, float minQuality)
+{
+    m_gallerySize = std::max<size_t>(1, gallerySize);
+    m_qualityGate = qualityGate;
+    m_minQuality = std::max(0.f, std::min(1.f, minQuality));
+
+    while (m_embeddingGallery.size() > m_gallerySize)
+        m_embeddingGallery.pop_front();
 }
 
 ///
@@ -370,7 +459,28 @@ void CTrack::Update(const CRegion& region,
                     double minStaticTime, int maxSpeedForStatic,
                     time_point_t currTime)
 {
-    m_regionEmbedding = regionEmbedding;
+    // Update the histogram and the current embedding independently: a missing
+    // or rejected ReID embedding must not erase the track's appearance history.
+    if (!regionEmbedding.m_hist.empty())
+        m_regionEmbedding.m_hist = regionEmbedding.m_hist;
+
+    if (!regionEmbedding.m_embedding.empty())
+    {
+        if (regionEmbedding.m_modelId != m_embeddingModelId)
+        {
+            m_embeddingGallery.clear();
+            m_embeddingModelId = regionEmbedding.m_modelId;
+            m_embeddingDim = static_cast<int>(regionEmbedding.m_embedding.total());
+            m_regionEmbedding.m_embedding.release();
+        }
+
+        m_regionEmbedding.m_embedding = regionEmbedding.m_embedding;
+        m_regionEmbedding.m_modelId = regionEmbedding.m_modelId;
+        m_regionEmbedding.m_quality = regionEmbedding.m_quality;
+
+        if (dataCorrect)
+            AddEmbedding(regionEmbedding.m_embedding, regionEmbedding.m_modelId, regionEmbedding.m_quality);
+    }
 
 	switch (m_filterGoal)
 	{
@@ -540,10 +650,14 @@ track_t CTrack::IsInsideArea(const Point_t& pt, const cv::RotatedRect& rrect) co
 ///
 track_t CTrack::WidthDist(const CRegion& reg) const
 {
-    if (m_lastRegion.m_rrect.size.width < reg.m_rrect.size.width)
-        return m_lastRegion.m_rrect.size.width / reg.m_rrect.size.width;
-    else
-        return reg.m_rrect.size.width / m_lastRegion.m_rrect.size.width;
+    const track_t w1 = m_lastRegion.m_rrect.size.width;
+    const track_t w2 = reg.m_rrect.size.width;
+    const track_t hi = std::max(w1, w2);
+    // Both (or one) sizes may be degenerate; avoid the 0/0 division and
+    // report "no size agreement" (roadmap M8).
+    if (hi <= 0.f)
+        return 0.f;
+    return std::min(w1, w2) / hi;
 }
 
 ///
@@ -553,10 +667,13 @@ track_t CTrack::WidthDist(const CRegion& reg) const
 ///
 track_t CTrack::HeightDist(const CRegion& reg) const
 {
-    if (m_lastRegion.m_rrect.size.height < reg.m_rrect.size.height)
-        return m_lastRegion.m_rrect.size.height / reg.m_rrect.size.height;
-    else
-        return reg.m_rrect.size.height / m_lastRegion.m_rrect.size.height;
+    const track_t h1 = m_lastRegion.m_rrect.size.height;
+    const track_t h2 = reg.m_rrect.size.height;
+    const track_t hi = std::max(h1, h2);
+    // See WidthDist: guard the degenerate 0/0 case (roadmap M8).
+    if (hi <= 0.f)
+        return 0.f;
+    return std::min(h1, h2) / hi;
 }
 
 ///
@@ -807,7 +924,14 @@ tracking::FilterGoal CTrack::GetFilterGoal() const
 ///
 void CTrack::KalmanPredictRect()
 {
-    m_kalman.GetRectPrediction();
+    // FilterRRect keeps its size/angle outside the first four state entries,
+    // and the UKF state layout differs from the linear one, so use the
+    // rotated-rect prediction. Store it for the lost-frame external-tracker
+    // path in RectUpdate.
+    if (m_filterGoal == tracking::FilterGoal::FilterRRect)
+        m_predictedRRect = m_kalman.GetRRectPrediction();
+    else
+        m_kalman.GetRectPrediction();
 }
 
 ///
@@ -975,6 +1099,15 @@ void CTrack::RectUpdate(const CRegion& region,
 			cv::Rect prect(newRect.x + roiRect.x, newRect.y + roiRect.y, newRect.width, newRect.height);
 #endif
 			trackedRRect = cv::RotatedRect(cv::Point2f(prect.x + prect.width / 2.f, prect.y + prect.height / 2.f), cv::Size2f(static_cast<float>(prect.width), static_cast<float>(prect.height)), 0);
+			if (m_filterGoal == tracking::FilterGoal::FilterRRect)
+			{
+				// The external tracker only provides an axis-aligned box: it
+				// has no orientation and its size overestimates a rotated
+				// object. Keep the filter's predicted size and angle and use
+				// the tracked center only.
+				trackedRRect.size = m_predictedRRect.size;
+				trackedRRect.angle = m_predictedRRect.angle;
+			}
 			wasTracked = true;
 		}
 #else
@@ -1046,18 +1179,10 @@ void CTrack::RectUpdate(const CRegion& region,
     {
         if (wasTracked)
         {
-            if (trackedRRect.angle > 0.5f)
-            {
-                m_predictionRect = trackedRRect;
-                m_kalman.Update(trackedRRect.boundingRect(), true);
-            }
-            else
-            {
-				if (m_filterGoal == tracking::FilterGoal::FilterRect)
-					UpdateRRect(brect, m_kalman.Update(trackedRRect.boundingRect(), true));
-				else
-					m_predictionRect = m_kalman.Update(trackedRRect, true);
-            }
+			if (m_filterGoal == tracking::FilterGoal::FilterRect)
+				UpdateRRect(brect, m_kalman.Update(trackedRRect.boundingRect(), true));
+			else
+				m_predictionRect = m_kalman.Update(trackedRRect, true);
         }
         else
         {

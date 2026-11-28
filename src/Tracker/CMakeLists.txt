@@ -35,6 +35,20 @@ set(tracker_headers
              byte_track/lapjv.h
              byte_track/STrack.h)
 
+# Public API (installed, self-contained). Internal headers below (track.h,
+# Kalman.h, ShortPathCalculator.h, EmbeddingsCalculator.hpp, HungarianAlg/,
+# LAPJV_algorithm/, byte_track/) are implementation details and are not
+# installed (roadmap M2, phase 3).
+set(public_headers
+             BaseTracker.h
+             TrackerSettings.h
+             trajectory.h
+             ../mtracking/DetectorSettings.h
+             ../mtracking/Export.h
+             ../mtracking/Mtracking.h
+             ../mtracking/defines.h
+             ../mtracking/object_types.h)
+
 SOURCE_GROUP("Src" FILES ${main_sources})
 SOURCE_GROUP("Tracker" FILES ${tracker_sources} ${tracker_headers})
 
@@ -82,6 +96,11 @@ add_library(${PROJECT_NAME} ${MT_LIBRARY_TYPE}
     ${main_sources}
     ${tracker_sources})
 
+if (MT_SHARED)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE MT_SHARED_EXPORTS)
+    target_compile_definitions(${PROJECT_NAME} INTERFACE MT_SHARED)
+endif()
+
 # OpenCV types appear in the public headers, so it is a PUBLIC dependency;
 # inih and the threading/OpenMP runtimes stay private (roadmap M21, M22).
 target_link_libraries(${PROJECT_NAME}
@@ -101,7 +120,7 @@ endif()
 target_include_directories(${PROJECT_NAME} INTERFACE
     $<INSTALL_INTERFACE:include>)
 
-set_target_properties(${PROJECT_NAME} PROPERTIES PUBLIC_HEADER "${tracker_headers};../mtracking/defines.h;../mtracking/object_types.h")
+set_target_properties(${PROJECT_NAME} PROPERTIES PUBLIC_HEADER "${public_headers}")
 install(TARGETS ${PROJECT_NAME}
         EXPORT MTTrackingExports
         ARCHIVE DESTINATION lib

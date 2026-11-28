@@ -14,10 +14,14 @@ namespace fs = std::filesystem;
 
 #include <opencv2/opencv.hpp>
 #include "object_types.h"
+#include "Export.h"
 
 // ---------------------------------------------------------------------------
 //
 // ---------------------------------------------------------------------------
+namespace mtracking
+{
+
 typedef float track_t;
 typedef cv::Point_<track_t> Point_t;
 #define El_t CV_32F
@@ -67,18 +71,24 @@ public:
 };
 
 typedef TrackID<size_t> track_id_t;
+
+} // namespace mtracking
+
 namespace std
 {
   template <>
-  struct hash<track_id_t>
+  struct hash<mtracking::track_id_t>
   {
-    std::size_t operator()(const track_id_t& k) const
+    std::size_t operator()(const mtracking::track_id_t& k) const
     {
-      return std::hash<track_id_t::value_type>()(k.m_val);
+      return std::hash<mtracking::track_id_t::value_type>()(k.m_val);
     }
   };
 
 }
+
+namespace mtracking
+{
 
 ///
 /// \brief config_t
@@ -207,50 +217,6 @@ T sqr(T val)
 }
 
 ///
-/// \brief get_lin_regress_params
-/// \param in_data
-/// \param start_pos
-/// \param in_data_size
-/// \param kx
-/// \param bx
-/// \param ky
-/// \param by
-///
-template<typename T, typename CONT>
-void get_lin_regress_params(
-    const CONT& in_data,
-    size_t start_pos,
-    size_t in_data_size,
-    T& kx, T& bx, T& ky, T& by)
-{
-    T m1(0.), m2(0.);
-    T m3_x(0.), m4_x(0.);
-    T m3_y(0.), m4_y(0.);
-
-    const T el_count = static_cast<T>(in_data_size - start_pos);
-    for (size_t i = start_pos; i < in_data_size; ++i)
-    {
-        m1 += i;
-        m2 += sqr(i);
-
-        m3_x += in_data[i].x;
-        m4_x += i * in_data[i].x;
-
-        m3_y += in_data[i].y;
-        m4_y += i * in_data[i].y;
-    }
-    T det_1 = 1 / (el_count * m2 - sqr(m1));
-
-    m1 *= -1;
-
-    kx = det_1 * (m1 * m3_x + el_count * m4_x);
-    bx = det_1 * (m2 * m3_x + m1 * m4_x);
-
-    ky = det_1 * (m1 * m3_y + el_count * m4_y);
-    by = det_1 * (m2 * m3_y + m1 * m4_y);
-}
-
-///
 /// \brief sqr: Euclid distance between two points
 /// \param val
 /// \return
@@ -364,15 +330,26 @@ inline void DrawFilledRect(cv::Mat& frame, const cv::Rect& rect, cv::Scalar cl, 
     {
         const int alpha_1 = 255 - alpha;
         const int nchans = frame.channels();
-        int color[3] = { cv::saturate_cast<int>(cl[0]), cv::saturate_cast<int>(cl[1]), cv::saturate_cast<int>(cl[2]) };
-        for (int y = std::max(0, rect.y); y < std::min(rect.y + rect.height, frame.rows - 1); ++y)
+        // cv::Scalar carries 4 components; a 4-channel (BGRA) frame reads
+        // color[3]. The old int color[3] read out of bounds (roadmap M6).
+        const int color[4] = { cv::saturate_cast<int>(cl[0]), cv::saturate_cast<int>(cl[1]),
+                               cv::saturate_cast<int>(cl[2]), cv::saturate_cast<int>(cl[3]) };
+
+        const int x0 = std::max(0, rect.x);
+        const int y0 = std::max(0, rect.y);
+        const int x1 = std::min(rect.x + rect.width, frame.cols);
+        const int y1 = std::min(rect.y + rect.height, frame.rows);
+        for (int y = y0; y < y1; ++y)
         {
-            uchar* ptr = frame.ptr(y) + nchans * rect.x;
-            for (int x = std::max(0, rect.x); x < std::min(rect.x + rect.width, frame.cols - 1); ++x)
+            // Start at the clamped column: offsetting by a negative/off-frame
+            // rect.x used to compute an out-of-range pointer (roadmap M6).
+            uchar* ptr = frame.ptr(y) + nchans * x0;
+            for (int x = x0; x < x1; ++x)
             {
                 for (int i = 0; i < nchans; ++i)
                 {
-                    ptr[i] = cv::saturate_cast<uchar>((alpha_1 * ptr[i] + alpha * color[i]) / 255);
+                    const int ci = (i < 4) ? i : 3;
+                    ptr[i] = cv::saturate_cast<uchar>((alpha_1 * ptr[i] + alpha * color[ci]) / 255);
                 }
                 ptr += nchans;
             }
@@ -387,6 +364,27 @@ inline void DrawFilledRect(cv::Mat& frame, const cv::Rect& rect, cv::Scalar cl, 
 ///
 ///
 ///
+
+} // namespace mtracking
+
+// Backward-compatible global names (roadmap M2, 2.0): the definitions live in
+// `mtracking`; the global aliases keep existing code compiling.
+using mtracking::track_t;
+using mtracking::Point_t;
+using mtracking::assignments_t;
+using mtracking::distMatrix_t;
+using mtracking::time_point_t;
+using mtracking::TrackID;
+using mtracking::track_id_t;
+using mtracking::config_t;
+using mtracking::CRegion;
+using mtracking::regions_t;
+using mtracking::sqr;
+using mtracking::distance;
+using mtracking::Clamp;
+using mtracking::SaveMat;
+using mtracking::DrawFilledRect;
+
 namespace tracking
 {
 ///

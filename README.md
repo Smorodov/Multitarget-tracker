@@ -7,6 +7,7 @@
 
 ## Latest Features
 
+- VSR (video super-resolution) + closed-set classifier track post-processing: refine classes and filter false positives after ByteTrack (demo pipeline, `-DUSE_VSR=ON`, see the section below)
 - Add geographiclib for vehicles speed estimation [geographiclib/geographiclib](https://github.com/geographiclib/geographiclib)
 - Add YOLOE detection support [THU-MIG/yoloe](https://github.com/THU-MIG/yoloe)
 - Add new SOTA: YOLOv26, YOLOv26-obb and YOLOv26-seg models from [ultralytics/ultralytics](https://github.com/ultralytics/ultralytics)
@@ -20,6 +21,37 @@
 - D-FINE detector works with TensorRT! Export pre-trained PyTorch models [here (Peterande/D-FINE)](https://github.com/Peterande/D-FINE) to ONNX format and run Multitarget-tracker with `-e=3` example
 - RF-DETR detector works with TensorRT! Export pre-trained PyTorch models [here (roboflow/rf-detr)](https://github.com/roboflow/rf-detr) to ONNX format and run Multitarget-tracker with `-e=3` example
 - YOLOv12 detector works with TensorRT! Export pre-trained PyTorch models [here (sunsmarterjie/yolov12)](https://github.com/sunsmarterjie/yolov12) to ONNX format and run Multitarget-tracker with `-e=3` example
+
+## ReID benchmark
+
+A/B on **MOT20 train** (4 sequences, 8931 frames) and **VisDrone-MOT2019 val**
+(7 sequences, 2846 frames). Both runs use the same TensorRT detector and the
+same **UniversalTracker**; only ReID settings differ. ByteTrack does not use
+ReID, so it is not part of this A/B. MOT20 uses the person OSNet model;
+VisDrone uses person OSNet + vehicle ResNet50.
+
+Metrics are from `mot_eval` (CLEAR MOT + ID measures); timing includes frame
+reading, detection, tracking, ReID and result writing. Hardware: RTX 4070
+Laptop, TensorRT 10.16, OpenCV 4.14 CUDA FP16.
+
+| Dataset | ReID config | MOTA | IDF1 | IDSW | FP | FN | Recall | ms/frame |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| MOT20 | off (IoU only) | 0.181 | 0.266 | 4786 | 110005 | 814420 | 0.282 | 33.6 |
+| MOT20 | 0.5 IoU / 0.5 ReID, gallery 15 | 0.111 | 0.136 | 10329 | 50597 | 947346 | 0.165 | 78.4 |
+| MOT20 | 0.8 IoU / 0.2 ReID, gallery 5 | **0.188** | **0.274** | **4493** | **96435** | 820714 | 0.277 | 76.4 |
+| VisDrone | off (IoU only) | -1.913 | 0.196 | 4758 | 288279 | 39376 | 0.655 | 57.8 |
+| VisDrone | 0.5 IoU / 0.5 ReID, gallery 15 | **-0.583** | **0.300** | **2432** | **130698** | 47545 | 0.583 | 427.6 |
+
+**How to read it.** On MOT20 the aggressive `0.5/0.5` ReID setting is
+harmful: it cuts FP but also cuts recall and more than doubles IDSW. Lowering
+the ReID weight to `0.2` and reducing the gallery to 5 (`min_quality=0.5`)
+recovers a small gain over IoU-only. On VisDrone ReID reduces FP/IDSW and
+improves MOTA/IDF1, but recall drops and the run is about 7x slower. VisDrone
+MOTA is negative because the detector finds many objects that are not annotated
+in the GT; compare IDF1/IDSW/FP/FN rather than MOTA alone.
+
+ReID is disabled by default. The detailed settings, model preprocessing and
+interpretation are in [docs/reid.md](docs/reid.md).
 
 ## Demo Videos
 
@@ -49,16 +81,17 @@ Available through `CreateDetector` function with different `detectorType`:
 #### 2. Matching Algorithms
 For solving assignment problems:
 - **Hungarian Algorithm** (`tracking::MatchHungrian`) - O(N³) complexity
-- **LAPJV** (`tracking::MatchBipart`) - O(M*N²) complexity
+- **LAPJV** (`tracking::MatchLAPJV`) - O(M*N²) complexity
 - **Distance Metrics**:
   - Center distance (`tracking::DistCenters`)
   - Bounding box distance (`tracking::DistRects`)
   - Jaccard/IoU similarity (`tracking::DistJaccard`)
 
 #### 3. Trajectory Smoothing
-- Kalman filters: Linear (`tracking::KalmanLinear`) and Unscented (`tracking::KalmanUnscented`)
-- State models: Constant velocity and constant acceleration
-- Tracking modes: Position-only (`tracking::FilterCenter`) and position+size (`tracking::FilterRect`)
+- Kalman filters: Linear (`tracking::KalmanLinear`), Unscented (`tracking::KalmanUnscented`) and augmented Unscented (`tracking::KalmanAugmentedUnscented`)
+- State models: Constant velocity and constant acceleration (for all tracking modes)
+- Tracking modes: Position-only (`tracking::FilterCenter`), position+size (`tracking::FilterRect`) and rotated rectangle (`tracking::FilterRRect`)
+- Velocity: `TrackingObject::m_velocity` is the displacement per filter step (`delta_time`), not pixels/sec; `m_speedMps` is the metric speed in m/s (when local coordinates are available)
 - Specialized features: Abandoned object detection, line intersection counting
 
 #### 4. Visual Search
@@ -116,6 +149,34 @@ directory, prompts, backend, FP16, a catch-all `reject_label`, a confidence
 `threshold` and the per-track `recheck_interval`. Pass it with
 `--settings=../data/settings_motion_clip.ini`; without `model_dir`/`labels` the
 classification stays disabled even when built with `USE_CLIP=ON`.
+
+#### Optional: VSR + classifier track post-processing
+
+A demo post-processor that runs **after ByteTrack** and re-scores each track with
+a closed-set classifier (`yolo11s-cls`) on the detector crop — either the raw
+crop (`variant=0`) or the crop restored by a K-frame video-super-resolution (VSR)
+engine (`variant=1`) — then drops tracks whose max-softmax confidence is below an
+OOD threshold. It can refine classes and remove false positives from the output;
+the tracker itself is left untouched.
+
+Build with `-DUSE_VSR=ON`. It links the external `vsr_inference` package
+(`vsr::vsr_inference`) and needs TensorRT/CUDA:
+
+```bash
+cmake . .. -DUSE_VSR=ON \
+  -DVSR_INFERENCE_DIR=<vsr_inference install prefix> \
+  -DTRT_INCLUDE_DIR=<TensorRT include dir> -DCUDA_INCLUDE_DIR=<CUDA include dir>
+```
+
+Settings live in the `[postprocess]` section of the ini file (see
+[`data/settings_visdrone_yolo11s.ini`](data/settings_visdrone_yolo11s.ini)):
+`variant`, `cls_engine`/`cls_names`/`cls_size`, `vsr_engine`/`vsr_k`/`vsr_lr_size`/
+`vsr_target_frame`, `msp_threshold`, `recheck_interval`, `min_object_side`, `dump`.
+`enable = 0` keeps the plain detector + ByteTrack baseline.
+
+Note: the `vsr_inference` header documents the crop layout as HWC, but the
+TensorRT graph is exported as `[1,K,3,H,W] -> [1,K,3,4H,4W]` (planar CHW per
+frame); `TrackPostProcessor` packs/reads CHW accordingly.
 
 
 ### Usage Guide

@@ -7,10 +7,13 @@
 #include "trajectory.h"
 #include "TrackerSettings.h"
 
+namespace mtracking
+{
+
 ///
 /// \brief The CTracker class
 ///
-class BaseTracker
+class MT_API BaseTracker
 {
 public:
     BaseTracker() = default;
@@ -47,6 +50,13 @@ public:
     virtual void GetRemovedTracks(std::vector<track_id_t>& trackIDs) const = 0;
 
     ///
+    /// \brief Factory signature and registry (roadmap M2: registry instead of
+    /// a hard-coded switch). Built-in trackers are registered on first use.
+    ///
+    using CreateFn = std::unique_ptr<BaseTracker> (*)(const TrackerSettings&, float);
+    static void RegisterTracker(tracking::TrackerTemplate trackerType, CreateFn fn);
+
+    ///
     /// \brief CreateTracker
     /// Creates a tracker for the given settings. Returns nullptr when the
     /// settings contain an unsupported Kalman/FilterGoal combination
@@ -54,3 +64,8 @@ public:
     ///
     static std::unique_ptr<BaseTracker> CreateTracker(const TrackerSettings& settings, float fps);
 };
+
+} // namespace mtracking
+
+// Backward-compatible global name (roadmap M2, 2.0).
+using mtracking::BaseTracker;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(MTTracking VERSION 1.1.0)
+project(MTTracking VERSION 2.0.0)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
@@ -23,11 +23,9 @@ else()
     set(MT_LIBRARY_TYPE STATIC)
 endif()
 
-if (MT_SHARED AND MSVC)
-    # mtracking/mdetection have no MT_API export macros yet, so let CMake
-    # export every symbol of the shared libraries (roadmap M21).
-    set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
-endif()
+# MT_SHARED: public symbols are exported explicitly with MT_API
+# (MT_SHARED_EXPORTS for the library targets, MT_SHARED for consumers);
+# CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS is no longer used (roadmap M2, 2.0).
 
 find_package(Threads REQUIRED)
 find_package(OpenMP)
@@ -50,6 +48,24 @@ elseif (MSVC)
     endif()
 
     add_definitions(-D_USE_MATH_DEFINES -DNOMINMAX)
+endif()
+
+# ---------------------------------------------------------------------------
+# Sanitizers (roadmap M0): a Debug build instrumented with AddressSanitizer
+# and UndefinedBehaviorSanitizer, used by .github/workflows/sanitizers.yml.
+# GCC/Clang only; when OFF nothing changes.
+# ---------------------------------------------------------------------------
+option(MT_SANITIZERS "Build with AddressSanitizer and UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
+if (MT_SANITIZERS)
+    if (MSVC)
+        message(FATAL_ERROR "MT_SANITIZERS requires GCC or Clang")
+    endif()
+    set(MT_SANITIZE_FLAGS "-fsanitize=address,undefined -fno-omit-frame-pointer -g")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${MT_SANITIZE_FLAGS}")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address,undefined")
+    set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -fsanitize=address,undefined")
+    set(CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -fsanitize=address,undefined")
+    message(STATUS "MT_SANITIZERS: -fsanitize=address,undefined enabled")
 endif()
 
 # Keep the outputs of the conventional in-repo build tree (cmake -B build)
@@ -101,6 +117,16 @@ if (USE_CLIP)
     find_package(ruCLIP CONFIG REQUIRED)
     add_definitions(-DUSE_CLIP)
 endif(USE_CLIP)
+
+# ---------------------------------------------------------------------------
+# VSR post-processing (optional): re-score/refine track classes with a
+# closed-set classifier on raw or VSR-restored object crops (demo pipeline,
+# see example/TrackPostProcessor.*). Requires the external vsr_inference
+# package (target vsr::vsr_inference) plus TensorRT/CUDA. Point CMake at the
+# install prefix with -DVSR_INFERENCE_DIR=<prefix>; only wired into the
+# example app, so it has no effect unless BUILD_EXAMPLES is ON.
+# ---------------------------------------------------------------------------
+option(USE_VSR "Enable classifier/VSR track post-processing (requires installed vsr_inference package)" OFF)
 
 if (BUILD_EXAMPLES)
     add_subdirectory(example)

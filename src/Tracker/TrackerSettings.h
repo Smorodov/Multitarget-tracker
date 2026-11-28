@@ -4,11 +4,22 @@
 #include <numeric>
 
 #include "defines.h"
+#include "DetectorSettings.h"
+
+namespace mtracking
+{
+
+///
+/// \brief Current INI schema version understood by ParseTrackerSettings.
+/// Bump when the ini keys/sections change incompatibly.
+///
+inline constexpr int kTrackerSettingsSchemaVersion = 1;
 
 ///
 /// \brief The TrackerSettings struct
+/// Inherits the detector-specific fields from DetectorSettings (roadmap M2).
 ///
-struct TrackerSettings
+struct TrackerSettings : public DetectorSettings
 {
     ///
     /// Tracker settings
@@ -16,6 +27,11 @@ struct TrackerSettings
     /// 
 
     tracking::TrackerTemplate m_tracker = tracking::UniversalTracker;
+
+    ///
+    /// \brief INI schema version this struct was parsed from.
+    ///
+    int m_schemaVersion = kTrackerSettingsSchemaVersion;
 
     tracking::KalmanType m_kalmanType = tracking::KalmanLinear;
     tracking::FilterGoal m_filterGoal = tracking::FilterCenter;
@@ -123,80 +139,6 @@ struct TrackerSettings
 	};
     ByteTrackSettings m_byteTrackSettings;
 
-
-    ///
-    /// Detector settings
-    ///
-
-    ///
-    std::string m_nnWeights = "data/yolov4-tiny_best.weights";
-
-    ///
-    std::string m_nnConfig = "data/yolov4-tiny.cfg";
-
-    ///
-    std::string m_classNames = "data/traffic.names";
-
-	///
-	std::deque<std::string> m_whiteList;
-
-    ///
-    float m_confidenceThreshold = 0.5f;
-
-    ///
-    float m_maxCropRatio = -1.f;
-
-    ///
-    int m_maxBatch = 1;
-
-    ///
-    int m_gpuId = 0;
-
-    ///
-    /// \brief Neural network input size
-    cv::Size m_inputSize{ 0, 0 };
-
-    ///
-    /// YOLOV2
-    /// YOLOV3
-    /// YOLOV4
-    /// YOLOV4_TINY
-    /// YOLOV5
-    std::string m_netType = "YOLOV4";
-
-    ///
-    /// INT8
-    /// FP16
-    /// FP32
-    std::string m_inferencePrecision = "FP16";
-
-    // The detector backend for a TrackerSettings that is not filled from
-    // an ini file (ParseTrackerSettings reads "detector_backend" and
-    // otherwise also falls back to DNN_OCV). ONNX_TensorRT was the default:
-    // a raw struct required a TensorRT-enabled build. H21.
-    int m_detectorBackend = static_cast<int>(tracking::Detectors::DNN_OCV);
-
-    // DNN_TARGET_CPU
-    // DNN_TARGET_OPENCL
-    // DNN_TARGET_OPENCL_FP16
-    // DNN_TARGET_MYRIAD
-    // DNN_TARGET_CUDA
-    // DNN_TARGET_CUDA_FP16
-    std::string m_dnnTarget = "DNN_TARGET_CPU";
-
-    // DNN_BACKEND_DEFAULT
-    // DNN_BACKEND_HALIDE
-    // DNN_BACKEND_INFERENCE_ENGINE
-    // DNN_BACKEND_OPENCV
-    // DNN_BACKEND_VKCOM
-    // DNN_BACKEND_CUDA
-    // DNN_BACKEND_INFERENCE_ENGINE_NGRAPH
-    // DNN_BACKEND_INFERENCE_ENGINE_NN_BUILDER_2019
-    std::string m_dnnBackend = "DNN_BACKEND_OPENCV";
-
-    // For TensorRT optimization, bytes
-    size_t m_maxVideoMemory = 0;
-
     ///
     /// \brief ClipSettings
     /// Optional ruCLIP zero-shot classification of detections. Filled from the
@@ -272,16 +214,112 @@ struct TrackerSettings
     ClipSettings m_clipSettings;
 
     ///
+    /// \brief PostProcessSettings
+    /// Optional classifier / VSR post-processing of tracks (demo pipeline:
+    /// yolo11s-cls on raw crops or on VSR-restored crops, plus an MSP-based
+    /// OOD gate). Filled from the [postprocess] section of the settings ini.
+    ///
+    struct PostProcessSettings
+    {
+        bool m_enable = false;
+
+        /// 0 = classifier on raw crops, 1 = VSR + classifier
+        int m_variant = 0;
+
+        /// Closed-set classifier engine (TensorRT) and its class-name list.
+        std::string m_clsEngine;
+        std::string m_clsNames;
+        int m_clsSize = 224;
+
+        /// VSR engine (fixed K), crop size and the frame used for the result.
+        std::string m_vsrEngine;
+        int m_vsrK = 5;
+        int m_vsrLrSize = 64;
+        int m_vsrTargetFrame = -1; // -1 => K/2
+
+        /// MSP threshold: tracks below it are treated as false positives.
+        /// 0 disables the OOD gate.
+        float m_mspThreshold = 0.0f;
+
+        /// How often a track is re-classified (frames).
+        int m_recheckInterval = 1;
+
+        /// Objects smaller than this (both sides, px) are not classified.
+        int m_minObjectSide = 8;
+
+        /// Optional per-frame CSV dump of classifier decisions.
+        std::string m_dumpPath;
+    };
+
+    PostProcessSettings m_postProcessSettings;
+
+    ///
+    /// \brief ReIdSettings
+    /// Global ReID settings (model registry, batch/GPU policy, track
+    /// appearance gallery). Filled from the [reid] section of the settings ini.
+    /// Per-model parameters live in EmbeddingParams / [reid_<name>] sections.
+    ///
+    struct ReIdSettings
+    {
+        /// Enable ReID. When false but m_embeddings is not empty (programmatic
+        /// configuration), the tracker still uses the configured models.
+        bool m_enable = false;
+
+        /// Preferred OpenCV DNN backend: "cuda_fp16", "cuda", "opencl" or "cpu".
+        /// CUDA is used when the current OpenCV build supports it; otherwise
+        /// the tracker falls back to CPU and logs a warning.
+        std::string m_backend = "cuda_fp16";
+
+        /// Upper bound of one inference call (per model). Larger batches are
+        /// split into chunks. On GPU 16-32 is usually a good value.
+        int m_maxBatch = 32;
+
+        /// Number of recent embeddings kept per track (appearance gallery).
+        int m_gallerySize = 15;
+
+        /// Update the gallery only when the crop quality is good enough.
+        bool m_qualityGate = true;
+
+        /// Minimum crop quality for a gallery update ([0, 1]).
+        float m_minQuality = 0.35f;
+
+        /// Minimal crop side in pixels; smaller crops get no embedding.
+        int m_minCropSide = 16;
+
+        /// CPU fallback budget: if a model runs on CPU and a frame has more
+        /// objects than this, ReID is skipped for that model/frame.
+        int m_cpuMaxObjects = 8;
+
+        /// CPU fallback: run ReID feature extraction every N-th frame
+        /// (1 = every frame). GPU runs are never throttled.
+        int m_cpuInterval = 5;
+
+        /// Run dummy batches after model initialization to trigger
+        /// CUDA/cuDNN autotuning and reduce the first-frame stall.
+        bool m_warmup = true;
+    };
+    ReIdSettings m_reidSettings;
+
+    ///
+    /// \brief EmbeddingParams
+    /// One ReID model and the object types it serves.
+    ///
     struct EmbeddingParams
     {
         ///
+        /// \brief m_name
+        /// Logical model name from the [reid_<name>] ini section.
+        ///
+        std::string m_name;
+
+        ///
         /// \brief m_embeddingCfgName
-        /// Neural network config file for embeddings
+        /// Neural network config file for embeddings (unused for ONNX).
         ///
         std::string m_embeddingCfgName;
         ///
         /// \brief m_embeddingWeightsName
-        /// Neural network weights file for embeddings
+        /// Neural network weights/model file for embeddings.
         ///
         std::string m_embeddingWeightsName;
 
@@ -291,6 +329,24 @@ struct TrackerSettings
 		///
         std::vector<objtype_t> m_objectTypes;
 
+        /// Per-channel mean/std applied after scaling to [0, 1].
+        cv::Scalar m_mean{0, 0, 0};
+        cv::Scalar m_std{1, 1, 1};
+
+        /// Convert BGR (OpenCV) to RGB before inference.
+        bool m_swapRB = false;
+
+        /// Per-model batch limit; <= 0 means "use the global m_reidSettings value".
+        int m_maxBatch = 0;
+
+        /// Per-model backend; empty means "use the global m_reidSettings value".
+        std::string m_backend;
+
+        /// Per-model minimal crop side; <= 0 means "use the global value".
+        int m_minCropSide = 0;
+
+		EmbeddingParams() = default;
+
 		EmbeddingParams(const std::string& embeddingCfgName, const std::string& embeddingWeightsName,
             const cv::Size& inputLayer, const std::vector<objtype_t>& objectTypes)
 			: m_embeddingCfgName(embeddingCfgName),
@@ -298,7 +354,6 @@ struct TrackerSettings
 			m_inputLayer(inputLayer),
 			m_objectTypes(objectTypes)
 		{
-			assert(!m_objectTypes.empty());
 		}
     };
 	///
@@ -326,22 +381,17 @@ struct TrackerSettings
 	///
 	/// \brief CheckFilterModel
 	/// Validates the Kalman motion model against the filter goal.
-	/// The rotated-rect filter (FilterRRect) has neither an unscented nor a
-	/// constant-acceleration model, so only KalmanLinear without acceleration
-	/// is supported for it.
-	/// \param reason Optional output with a human readable explanation
-	/// \return true if the combination is supported
+	/// All motion models (linear constant velocity/acceleration, UKF and
+	/// augmented UKF) are implemented for every filter goal, including the
+	/// rotated-rect filter, so there is nothing left to reject. The flag is
+	/// ignored by the unscented models (they always estimate acceleration),
+	/// exactly as for the point and rect filters.
+	/// \param reason Unused, kept for API compatibility.
+	/// \return always true
 	///
 	bool CheckFilterModel(std::string* reason = nullptr) const
 	{
-		if (m_filterGoal == tracking::FilterRRect &&
-			(m_kalmanType != tracking::KalmanLinear || m_useAcceleration))
-		{
-			if (reason != nullptr)
-				*reason = "FilterRRect supports only KalmanLinear without acceleration: "
-					"the unscented and constant-acceleration rotated-rect models are not implemented";
-			return false;
-		}
+		(void)reason;
 		return true;
 	}
 
@@ -407,4 +457,11 @@ struct TrackerSettings
 };
 
 ///
-bool ParseTrackerSettings(const std::string& settingsFile, TrackerSettings& trackerSettings);
+MT_API bool ParseTrackerSettings(const std::string& settingsFile, TrackerSettings& trackerSettings);
+
+} // namespace mtracking
+
+// Backward-compatible global names (roadmap M2, 2.0).
+using mtracking::kTrackerSettingsSchemaVersion;
+using mtracking::ParseTrackerSettings;
+using mtracking::TrackerSettings;
