@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <unordered_map>
 #include <utility>
 #include "OCVDNNDetector.h"
 #include "mtracking/nms.h"
@@ -64,6 +65,26 @@ int FindOut(const std::vector<cv::String>& names, std::initializer_list<const ch
         }
     }
     return -1;
+}
+
+///
+/// \brief Shape of an instance-segmentation prototype output: [1, C, H, W].
+///
+/// The YOLO segmentation exports return the mask prototypes as a rank-4
+/// tensor with a square spatial grid (160x160 for a 640x640 input). The
+/// shape is the reliable selector: the output order/names differ between
+/// exports, while a rank-4 float tensor with equal H/W cannot be a
+/// detection tensor.
+///
+bool ProtoShape(const cv::Mat& out, int& channels, int& height, int& width)
+{
+    if (out.total() == 0 || out.depth() != CV_32F || out.dims != 4 || out.size[0] != 1)
+        return false;
+
+    channels = out.size[1];
+    height = out.size[2];
+    width = out.size[3];
+    return channels > 0 && channels <= 1024 && height >= 8 && height == width;
 }
 
 ///
@@ -463,9 +484,10 @@ void OCVDNNDetector::Detect(const cv::UMat& colorFrame)
     m_regions.clear();
 
     regions_t tmpRegions;
+    std::vector<MaskCandidate> maskCandidates;
     if (m_maxCropRatio <= 0)
     {
-        DetectInCrop(colorFrame, cv::Rect(0, 0, colorFrame.cols, colorFrame.rows), tmpRegions);
+        DetectInCrop(colorFrame, cv::Rect(0, 0, colorFrame.cols, colorFrame.rows), tmpRegions, maskCandidates);
     }
     else
     {
@@ -474,14 +496,189 @@ void OCVDNNDetector::Detect(const cv::UMat& colorFrame)
 		{
 			const auto& crop = crops[i];
 			//std::cout << "Crop " << i << ": " << crop << std::endl;
-			DetectInCrop(colorFrame, crop, tmpRegions);
+			DetectInCrop(colorFrame, crop, tmpRegions, maskCandidates);
 		}
     }
+    std::vector<size_t> keptIndices;
     nms3<CRegion>(tmpRegions, m_regions, m_nmsThreshold,
         [](const CRegion& reg) { return reg.m_brect; },
         [](const CRegion& reg) { return reg.m_confidence; },
         [](const CRegion& reg) { return reg.m_type; },
-        0, static_cast<track_t>(0));
+        0, static_cast<track_t>(0), &keptIndices);
+
+    // The masks are decoded after NMS: a seg model emits 8400 candidates and
+    // only the surviving regions need the matrix product/rasterization
+    // (roadmap M3; the TensorRT parsers do the same after their own NMS).
+    if (!maskCandidates.empty())
+        AttachMasks(maskCandidates, keptIndices);
+}
+
+///
+/// \brief OCVDNNDetector::MakeProtoView
+/// \param detections Forward outputs of the network.
+/// \param boxesIndex Index of the detection tensor (never a prototype).
+/// \param candidate Receives the [channels, height * width] prototype view.
+/// \return false if the model has no rank-4 square prototype output.
+///
+bool OCVDNNDetector::MakeProtoView(const std::vector<cv::Mat>& detections, size_t boxesIndex,
+                                   MaskCandidate& candidate)
+{
+    for (size_t i = 0; i < detections.size(); ++i)
+    {
+        if (i == boxesIndex)
+            continue;
+
+        int channels = 0;
+        int height = 0;
+        int width = 0;
+        if (!ProtoShape(detections[i], channels, height, width))
+            continue;
+        if (!detections[i].isContinuous())
+            return false;
+
+        candidate.protos = detections[i].reshape(1, channels);
+        candidate.protoChannels = channels;
+        candidate.protoHeight = height;
+        candidate.protoWidth = width;
+        return !candidate.protos.empty();
+    }
+    return false;
+}
+
+///
+/// \brief OCVDNNDetector::MaskFromProbs
+/// \param probs Mask probabilities on the prototype grid, CV_32F.
+/// \param brect Region rectangle in frame coordinates.
+/// \param crop Crop the model input was taken from.
+/// \param threshold Probability threshold (0.5 for the YOLO prototypes).
+/// \param mask Receives a CV_8U 0/255 mask of brect.size().
+/// \return false when the region does not intersect the crop.
+///
+bool OCVDNNDetector::MaskFromProbs(const cv::Mat& probs, const cv::Rect& brect, const cv::Rect& crop,
+                                   float threshold, cv::Mat& mask)
+{
+    if (probs.empty() || probs.depth() != CV_32F || probs.channels() != 1)
+        return false;
+    if (brect.width <= 0 || brect.height <= 0 || crop.width <= 0 || crop.height <= 0)
+        return false;
+
+    const int ph = probs.rows;
+    const int pw = probs.cols;
+    if (ph <= 0 || pw <= 0)
+        return false;
+
+    // The prototype grid covers the whole (stretched) crop; map the region
+    // onto it, clip to the crop and scale the surviving part back.
+    const float px = static_cast<float>(pw) / static_cast<float>(crop.width);
+    const float py = static_cast<float>(ph) / static_cast<float>(crop.height);
+    const int x0 = std::max(0, cvFloor((brect.x - crop.x) * px));
+    const int y0 = std::max(0, cvFloor((brect.y - crop.y) * py));
+    const int x1 = std::min(pw, cvCeil((brect.x + brect.width - crop.x) * px));
+    const int y1 = std::min(ph, cvCeil((brect.y + brect.height - crop.y) * py));
+    if (x1 <= x0 || y1 <= y0)
+        return false;
+
+    cv::Rect frameClip(cvRound(crop.x + x0 / px), cvRound(crop.y + y0 / py),
+                       cvRound((x1 - x0) / px), cvRound((y1 - y0) / py));
+    frameClip &= cv::Rect(brect.x, brect.y, brect.width, brect.height);
+    if (frameClip.width <= 0 || frameClip.height <= 0)
+        return false;
+
+    cv::Mat sub;
+    cv::resize(probs(cv::Rect(x0, y0, x1 - x0, y1 - y0)), sub, frameClip.size(), 0, 0, cv::INTER_NEAREST);
+
+    cv::Mat bin;
+    cv::compare(sub, threshold, bin, cv::CMP_GT);
+
+    mask = cv::Mat::zeros(brect.size(), CV_8U);
+    bin.copyTo(mask(cv::Rect(frameClip.x - brect.x, frameClip.y - brect.y,
+                             frameClip.width, frameClip.height)));
+    return true;
+}
+
+///
+/// \brief OCVDNNDetector::AttachMasks
+/// \param candidates Mask candidates emitted by the parsers, in region order.
+/// \param keptIndices Source region indices kept by nms3.
+///
+void OCVDNNDetector::AttachMasks(const std::vector<MaskCandidate>& candidates,
+                                 const std::vector<size_t>& keptIndices)
+{
+    if (candidates.empty() || keptIndices.empty())
+        return;
+
+    std::unordered_map<size_t, size_t> slotByRegion;
+    slotByRegion.reserve(keptIndices.size());
+    for (size_t k = 0; k < keptIndices.size() && k < m_regions.size(); ++k)
+        slotByRegion.emplace(keptIndices[k], k);
+
+    // All candidates of one crop pass share the prototype tensor: a group is
+    // a contiguous range with the same protos/crop, so one matrix product
+    // decodes every kept mask of that pass.
+    size_t begin = 0;
+    while (begin < candidates.size())
+    {
+        size_t end = begin + 1;
+        while (end < candidates.size() &&
+               candidates[end].protos.data == candidates[begin].protos.data &&
+               candidates[end].crop == candidates[begin].crop)
+            ++end;
+
+        std::vector<size_t> groupCandidates;
+        std::vector<size_t> slots;
+        for (size_t c = begin; c < end; ++c)
+        {
+            auto it = slotByRegion.find(candidates[c].regionIndex);
+            if (it != std::end(slotByRegion))
+            {
+                groupCandidates.push_back(c);
+                slots.push_back(it->second);
+            }
+        }
+
+        const MaskCandidate& first = candidates[begin];
+        const bool shapeOk = first.protoChannels > 0 && first.protoHeight > 0 && first.protoWidth > 0 &&
+                             first.protos.rows == first.protoChannels &&
+                             first.protos.cols == first.protoHeight * first.protoWidth &&
+                             first.coeffs.size() == static_cast<size_t>(first.protoChannels);
+        bool groupShapeOk = shapeOk;
+        for (size_t r = 0; r < groupCandidates.size() && groupShapeOk; ++r)
+            groupShapeOk = candidates[groupCandidates[r]].coeffs.size() ==
+                           static_cast<size_t>(first.protoChannels);
+
+        if (!slots.empty() && groupShapeOk)
+        {
+            cv::Mat coeffs(static_cast<int>(slots.size()), first.protoChannels, CV_32F);
+            for (size_t r = 0; r < slots.size(); ++r)
+            {
+                const std::vector<float>& src = candidates[groupCandidates[r]].coeffs;
+                std::copy(src.begin(), src.end(), coeffs.ptr<float>(static_cast<int>(r)));
+            }
+
+            cv::Mat logits = coeffs * first.protos; // [n, protoHeight * protoWidth]
+            for (size_t r = 0; r < slots.size(); ++r)
+            {
+                cv::Mat probs;
+                cv::exp(-logits.row(static_cast<int>(r)), probs); // sigmoid
+                probs = 1.0 / (1.0 + probs);
+                probs = probs.reshape(1, first.protoHeight);
+
+                cv::Mat mask;
+                if (MaskFromProbs(probs, m_regions[slots[r]].m_brect, first.crop, kMaskThreshold, mask))
+                    m_regions[slots[r]].m_boxMask = std::move(mask);
+            }
+        }
+        else if (!slots.empty() && !m_maskShapeMismatchLogged)
+        {
+            m_maskShapeMismatchLogged = true;
+            std::cout << "OCVDNNDetector: the mask prototype output does not match net_type "
+                         "(channels " << first.protoChannels << ", grid " << first.protoWidth << " x "
+                      << first.protoHeight << ", coefficients " << first.coeffs.size()
+                      << ") - masks are skipped" << std::endl;
+        }
+
+        begin = end;
+    }
 }
 
 ///
@@ -496,6 +693,13 @@ size_t OCVDNNDetector::ExpectedOutCount(ModelType netType)
         return 2;
     case ModelType::DFINE:      // labels + boxes + scores
         return 3;
+    case ModelType::YOLOV5Mask:   // detections + mask prototypes
+    case ModelType::YOLOV7Mask:
+    case ModelType::YOLOV8Mask:
+    case ModelType::YOLOV11Mask:
+    case ModelType::YOLOV26Mask:
+    case ModelType::YOLOEMask:
+        return 2;
     default:
         // The YOLO* families index only detections[0]; the old YOLO
         // parsers iterate all outputs and tolerate any count.
@@ -508,8 +712,11 @@ size_t OCVDNNDetector::ExpectedOutCount(ModelType netType)
 /// \param colorFrame
 /// \param crop
 /// \param tmpRegions
+/// \param maskCandidates Receives the mask coefficients/prototypes of the
+///        emitted regions (empty for non-segmentation models).
 ///
-void OCVDNNDetector::DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& crop, regions_t& tmpRegions)
+void OCVDNNDetector::DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& crop, regions_t& tmpRegions,
+                                  std::vector<MaskCandidate>& maskCandidates)
 {
     //Convert Mat to batch of images
     cv::dnn::blobFromImage(colorFrame(crop), m_inputBlob, 1.0, cv::Size(m_inWidth, m_inHeight), m_meanVal, m_swapRB, false, CV_8U);
@@ -580,9 +787,10 @@ void OCVDNNDetector::DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& cr
         break;
 
     case ModelType::YOLOV5Mask:
+    case ModelType::YOLOV7Mask:
     case ModelType::YOLOV8Mask:
     case ModelType::YOLOV11Mask:
-        ParseYOLOv5_8_11_seg(crop, detections, tmpRegions);
+        ParseYOLOv5_8_11_seg(crop, detections, tmpRegions, &maskCandidates);
         break;
 
     case ModelType::RFDETR:
@@ -614,7 +822,7 @@ void OCVDNNDetector::DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& cr
         break;
 
     case ModelType::YOLOV26Mask:
-        ParseYOLOv26_seg(crop, detections, tmpRegions);
+        ParseYOLOv26_seg(crop, detections, tmpRegions, &maskCandidates);
         break;
 
     case ModelType::YOLOE:
@@ -622,7 +830,7 @@ void OCVDNNDetector::DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& cr
         break;
 
     case ModelType::YOLOEMask:
-        ParseYOLOEMask(crop, detections, tmpRegions);
+        ParseYOLOEMask(crop, detections, tmpRegions, &maskCandidates);
         break;
 
 	default:
@@ -1056,8 +1264,12 @@ void OCVDNNDetector::ParseYOLOv5_8_11_obb(const cv::Rect& crop, std::vector<cv::
 /// \param crop
 /// \param detections
 /// \param tmpRegions
+/// \param maskCandidates Optional: receives the mask coefficients and the
+///        prototype view of every emitted region (roadmap M3). The masks are
+///        decoded later, after NMS, in AttachMasks.
 ///
-void OCVDNNDetector::ParseYOLOv5_8_11_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions)
+void OCVDNNDetector::ParseYOLOv5_8_11_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections,
+                                          regions_t& tmpRegions, std::vector<MaskCandidate>* maskCandidates)
 {
     int rows = 0;
     int dimensions = 0;
@@ -1073,19 +1285,43 @@ void OCVDNNDetector::ParseYOLOv5_8_11_seg(const cv::Rect& crop, std::vector<cv::
         cv::transpose(detections[0], detections[0]);
         std::swap(rows, dimensions);
     }
+    if (detections[0].depth() != CV_32F)
+        return; // unexpected output type (roadmap H19)
     float* data = (float*)detections[0].data;
 
-    if (dimensions < 4 + static_cast<int>(m_classNames.size()))
+    const int nc = static_cast<int>(m_classNames.size());
+    if (dimensions < 4 + nc)
         return; // not enough columns for box + class scores
+
+    // Mask prototypes and per-detection coefficients. The prototype output
+    // is a rank-4 square tensor (e.g. 1x32x160x160); the shape identifies it
+    // independently of the export's output order/names (roadmap M3).
+    MaskCandidate proto;
+    const bool hasProtos = maskCandidates != nullptr && MakeProtoView(detections, 0, proto);
+
+    // YOLOv5/YOLOv7 segmentation exports insert an objectness column before
+    // the class scores (5 + nc + mask channels); YOLOv8/v11/YOLOE do not
+    // (4 + nc + mask channels).
+    int scoreOffset = 4;
+    if (hasProtos && dimensions == 5 + nc + proto.protoChannels)
+        scoreOffset = 5;
+    const bool hasMasks = hasProtos && dimensions >= scoreOffset + nc + proto.protoChannels;
+
+    if (maskCandidates != nullptr && !hasProtos && !m_maskShapeMismatchLogged)
+    {
+        m_maskShapeMismatchLogged = true;
+        std::cout << "OCVDNNDetector: the segmentation model has no mask prototype output "
+                     "- masks are skipped" << std::endl;
+    }
 
     float x_factor = crop.width / static_cast<float>(m_inWidth);
     float y_factor = crop.height / static_cast<float>(m_inHeight);
 
     for (int i = 0; i < rows; ++i)
     {
-        float* classes_scores = data + 4;
+        float* classes_scores = data + scoreOffset;
 
-        cv::Mat scores(1, static_cast<int>(m_classNames.size()), CV_32FC1, classes_scores);
+        cv::Mat scores(1, nc, CV_32FC1, classes_scores);
         cv::Point class_id;
         double maxClassScore = 0;
         cv::minMaxLoc(scores, 0, &maxClassScore, 0, &class_id);
@@ -1099,7 +1335,18 @@ void OCVDNNDetector::ParseYOLOv5_8_11_seg(const cv::Rect& crop, std::vector<cv::
             //float angle = 180.f * data[4 + scores.cols] / M_PI;
 
             if (m_classesWhiteList.empty() || m_classesWhiteList.find(T2T(class_id.x)) != std::end(m_classesWhiteList))
+            {
                 tmpRegions.emplace_back(cv::RotatedRect(cv::Point2f(x, y), cv::Size2f(w, h), 0), T2T(class_id.x), static_cast<float>(maxClassScore));
+                if (hasMasks)
+                {
+                    MaskCandidate candidate = proto;
+                    candidate.regionIndex = tmpRegions.size() - 1;
+                    candidate.crop = crop;
+                    candidate.coeffs.assign(data + scoreOffset + nc,
+                                            data + scoreOffset + nc + proto.protoChannels);
+                    maskCandidates->push_back(std::move(candidate));
+                }
+            }
         }
         data += dimensions;
     }
@@ -1614,19 +1861,39 @@ void OCVDNNDetector::ParseYOLOv26_obb(const cv::Rect& crop, std::vector<cv::Mat>
 /// \param crop
 /// \param detections
 /// \param tmpRegions
+/// \param maskCandidates Optional: receives the mask coefficients/prototypes
+///        of every emitted region (roadmap M3).
 ///
-void OCVDNNDetector::ParseYOLOv26_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions)
+void OCVDNNDetector::ParseYOLOv26_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections,
+                                      regions_t& tmpRegions, std::vector<MaskCandidate>* maskCandidates)
 {
     int rows = 0;
     int dimensions = 0;
     if (!OutShape(detections, 0, rows, dimensions))
         return; // unexpected export (roadmap H19)
-    if (dimensions < 38)
-        return; // not enough columns for box + confidence + class + mask coefficients
+    if (dimensions < 6)
+        return; // not enough columns for box + confidence + class
+    if (detections[0].depth() != CV_32F)
+        return; // unexpected output type (roadmap H19)
 
     //0: name: images, size: 1x3x640x640
-    //1: name: output0, size: 1x300x38
+    //1: name: output0, size: 1x300x38 (= box[4] + confidence + class + 32 mask coefficients)
     //2: name: output1, size: 1x32x160x160
+
+    MaskCandidate proto;
+    const bool hasProtos = maskCandidates != nullptr && MakeProtoView(detections, 0, proto);
+    // The layout has 32 mask coefficients; without the prototype output the
+    // parser still emits boxes and the masks are skipped.
+    const int maskChannels = hasProtos ? proto.protoChannels : 32;
+    if (dimensions < 6 + maskChannels)
+        return; // not enough columns for the mask coefficients
+
+    if (maskCandidates != nullptr && !hasProtos && !m_maskShapeMismatchLogged)
+    {
+        m_maskShapeMismatchLogged = true;
+        std::cout << "OCVDNNDetector: the segmentation model has no mask prototype output "
+                     "- masks are skipped" << std::endl;
+    }
 
     float* dets = (float*)detections[0].data;
 
@@ -1637,7 +1904,7 @@ void OCVDNNDetector::ParseYOLOv26_seg(const cv::Rect& crop, std::vector<cv::Mat>
 
     for (int i = 0; i < rows; ++i)
     {
-        auto ind = 38 * i;
+        const int ind = dimensions * i;
 
         float maxClassScore = dets[ind + 4];
         size_t classId = static_cast<size_t>(dets[ind + 5]);
@@ -1658,7 +1925,17 @@ void OCVDNNDetector::ParseYOLOv26_seg(const cv::Rect& crop, std::vector<cv::Mat>
             //std::cout << "ind: " << ind << ", score = " << maxClassScore << ", class = " << classId << ", rect = " << cv::Rect(left, top, width, height) << std::endl;
 
             if (m_classesWhiteList.empty() || m_classesWhiteList.find(T2T(classId)) != std::end(m_classesWhiteList))
+            {
                 tmpRegions.emplace_back(cv::Rect(left + crop.x, top + crop.y, width, height), T2T(classId), static_cast<float>(maxClassScore));
+                if (hasProtos)
+                {
+                    MaskCandidate candidate = proto;
+                    candidate.regionIndex = tmpRegions.size() - 1;
+                    candidate.crop = crop;
+                    candidate.coeffs.assign(dets + ind + 6, dets + ind + 6 + maskChannels);
+                    maskCandidates->push_back(std::move(candidate));
+                }
+            }
         }
     }
 }
@@ -1718,47 +1995,15 @@ void OCVDNNDetector::ParseYOLOE(const cv::Rect& crop, std::vector<cv::Mat>& dete
 /// \param crop
 /// \param detections
 /// \param tmpRegions
+/// \param maskCandidates Optional: receives the mask coefficients/prototypes
+///        of every emitted region (roadmap M3).
 ///
-void OCVDNNDetector::ParseYOLOEMask(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions)
+/// The YOLOE segmentation export has the YOLOv8 layout (cx,cy,w,h + class
+/// scores + 32 mask coefficients in [1, 4 + classes + 32, N] and a separate
+/// 1x32x160x160 prototype tensor), so the same parser is reused.
+///
+void OCVDNNDetector::ParseYOLOEMask(const cv::Rect& crop, std::vector<cv::Mat>& detections,
+                                    regions_t& tmpRegions, std::vector<MaskCandidate>* maskCandidates)
 {
-    int rows = 0;
-    int dimensions = 0;
-    if (!OutShape(detections, 0, rows, dimensions))
-        return; // unexpected export (roadmap H19)
-    if (rows < dimensions) // features are in the first axis (e.g. 1x54x8400)
-    {
-        detections[0] = detections[0].reshape(1, rows);
-        cv::transpose(detections[0], detections[0]);
-        std::swap(rows, dimensions);
-    }
-    if (dimensions < 4 + static_cast<int>(m_classNames.size()))
-        return; // not enough columns for box + class scores
-
-    float x_factor = crop.width / static_cast<float>(m_inWidth);
-    float y_factor = crop.height / static_cast<float>(m_inHeight);
-
-    float* data = (float*)detections[0].data;
-
-    for (int i = 0; i < rows; ++i)
-    {
-        float* classes_scores = data + 4;
-
-        cv::Mat scores(1, static_cast<int>(m_classNames.size()), CV_32FC1, classes_scores);
-        cv::Point class_id;
-        double maxClassScore = 0;
-        cv::minMaxLoc(scores, 0, &maxClassScore, 0, &class_id);
-
-        if (maxClassScore > m_confidenceThreshold)
-        {
-            float x = data[0] * x_factor + crop.x;
-            float y = data[1] * y_factor + crop.y;
-            float w = data[2] * x_factor;
-            float h = data[3] * y_factor;
-            //float angle = 180.f * data[4 + scores.cols] / M_PI;
-
-            if (m_classesWhiteList.empty() || m_classesWhiteList.find(T2T(class_id.x)) != std::end(m_classesWhiteList))
-                tmpRegions.emplace_back(cv::RotatedRect(cv::Point2f(x, y), cv::Size2f(w, h), 0), T2T(class_id.x), static_cast<float>(maxClassScore));
-        }
-        data += dimensions;
-    }
+    ParseYOLOv5_8_11_seg(crop, detections, tmpRegions, maskCandidates);
 }

@@ -63,7 +63,46 @@ private:
 
     cv::dnn::Net m_net;
 
-    void DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& crop, regions_t& tmpRegions);
+    /// \brief A detection whose instance-segmentation mask can be decoded
+    ///        after NMS from the model's prototype output (roadmap M3).
+    ///
+    /// The YOLO segmentation exports return the mask prototypes once per
+    /// forward pass and one vector of mask coefficients per detection, so
+    /// the mask is `sigmoid(coeffs * protos)`. Decoding is deferred until
+    /// the candidates have been suppressed: only the surviving regions pay
+    /// for the matrix product and the mask rasterization.
+    struct MaskCandidate
+    {
+        size_t regionIndex = 0;     ///< Index in the region vector of the crop pass
+        cv::Rect crop;              ///< Crop the output was produced for (frame coordinates)
+        cv::Mat protos;             ///< CV_32F, [protoChannels, protoHeight * protoWidth]
+        std::vector<float> coeffs;  ///< This detection's mask coefficients
+        int protoChannels = 0;
+        int protoHeight = 0;
+        int protoWidth = 0;
+    };
+
+    /// \brief Probability threshold that turns the decoded mask into 0/255.
+    ///        The TensorRT instance parsers use the same value.
+    static constexpr float kMaskThreshold = 0.5f;
+
+    void DetectInCrop(const cv::UMat& colorFrame, const cv::Rect& crop, regions_t& tmpRegions,
+                      std::vector<MaskCandidate>& maskCandidates);
+
+    /// \brief Decode the masks of the regions kept by NMS and attach them to
+    ///        m_regions[k].m_boxMask (same size as m_regions[k].m_brect).
+    void AttachMasks(const std::vector<MaskCandidate>& candidates, const std::vector<size_t>& keptIndices);
+
+    /// \brief Rasterize one prototype-based mask into brect.
+    /// \param probs CV_32F [protoHeight, protoWidth] sigmoid probabilities.
+    /// \return false when the region does not intersect the crop.
+    static bool MaskFromProbs(const cv::Mat& probs, const cv::Rect& brect, const cv::Rect& crop,
+                              float threshold, cv::Mat& mask);
+
+    /// \brief Select the prototype output among the forward outputs and make
+    ///        a [channels, height * width] view of it.
+    /// \return false when the model has no usable prototype output.
+    static bool MakeProtoView(const std::vector<cv::Mat>& detections, size_t boxesIndex, MaskCandidate& candidate);
 
     int m_inWidth = 608;
     int m_inHeight = 608;
@@ -83,6 +122,7 @@ private:
     std::vector<std::string> m_outLayerTypes;
     cv::UMat m_inputBlob;
     bool m_netMismatchLogged = false;
+    bool m_maskShapeMismatchLogged = false;
 
     // The number of the forward outputs the parser for this model type
     // actually indexes: DetectInCrop rejects a model that produced fewer
@@ -98,6 +138,10 @@ private:
     friend class C6Test;
 #endif
 
+#ifdef MASK_TEST_ACCESS
+    friend class MaskTest;
+#endif
+
     void ParseOldYOLO(const cv::Rect& crop, const std::vector<cv::Mat>& detections, regions_t& tmpRegions);
 
     void ParseYOLOv5(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
@@ -106,16 +150,19 @@ private:
     void ParseYOLOv10(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseYOLOv11(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseYOLOv5_8_11_obb(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
-    void ParseYOLOv5_8_11_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
+    void ParseYOLOv5_8_11_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions,
+                              std::vector<MaskCandidate>* maskCandidates = nullptr);
     void ParseRFDETR(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseRFDETR_IS(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseDFINE(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseDFINE_IS(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseYOLOv26(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
     void ParseYOLOv26_obb(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
-    void ParseYOLOv26_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
+    void ParseYOLOv26_seg(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions,
+                          std::vector<MaskCandidate>* maskCandidates = nullptr);
     void ParseYOLOE(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
-    void ParseYOLOEMask(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions);
+    void ParseYOLOEMask(const cv::Rect& crop, std::vector<cv::Mat>& detections, regions_t& tmpRegions,
+                        std::vector<MaskCandidate>* maskCandidates = nullptr);
 };
 
 #endif
