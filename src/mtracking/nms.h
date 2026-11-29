@@ -141,6 +141,11 @@ inline void nms2(const std::vector<cv::Rect>& srcRects,
  * @param resRects
  * @param thresh
  * @param neighbors
+ * @param minScoresSum
+ * @param srcIndices Optional: receives the indices of the kept objects in
+ *        srcRects, in the same order as resRects. Used by the detectors that
+ *        must post-process only the surviving regions (e.g. the OpenCV DNN
+ *        segmentation masks, decoded after NMS instead of for every candidate).
  */
 template<typename OBJ, typename GET_RECT_FUNC, typename GET_SCORE_FUNC, typename GET_TYPE_FUNC, typename T>
 inline void nms3(const std::vector<OBJ>& srcRects,
@@ -150,9 +155,12 @@ inline void nms3(const std::vector<OBJ>& srcRects,
                  GET_SCORE_FUNC GetScore,
                  GET_TYPE_FUNC GetType,
                  int neighbors = 0,
-                 T minScoresSum = 0)
+                 T minScoresSum = 0,
+                 std::vector<size_t>* srcIndices = nullptr)
 {
     resRects.clear();
+    if (srcIndices != nullptr)
+        srcIndices->clear();
 
     const size_t size = srcRects.size();
     if (!size)
@@ -209,6 +217,10 @@ inline void nms3(const std::vector<OBJ>& srcRects,
             }
         }
         if (neigborsCount >= neighbors && scoresSum >= minScoresSum)
+        {
             resRects.push_back(srcRects[lastPos]);
+            if (srcIndices != nullptr)
+                srcIndices->push_back(lastPos);
+        }
     }
 }

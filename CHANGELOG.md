@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- OpenCV DNN segmentation masks (roadmap M3): `OCVDNNDetector` decodes the
+  prototype masks of the `YOLOV5Mask`, `YOLOV7Mask`, `YOLOV8Mask`,
+  `YOLOV11Mask`, `YOLOV26Mask` and `YOLOEMask` models
+  (`sigmoid(coeffs * protos) > 0.5`) after NMS and fills
+  `CRegion::m_boxMask` with a 0/255 mask of the region size. The objectness
+  layout (`5 + classes + 32`) and the crop mode are supported; the prototype
+  output is selected by shape, not by index/name.
+- `nms3` gained an optional `srcIndices` out-parameter with the kept source
+  indices, used by the segmentation mask pass.
+
+### Changed
+
+- Segmentation `net_type`s (`YOLO*Mask`, `YOLOEMask`) now require the mask
+  prototype output (`ExpectedOutCount` == 2); a model without it is reported
+  as a `net_type` mismatch instead of silently returning boxes only.
+
 ## 2.0.0 (2026-11-28)
 
 ### Breaking

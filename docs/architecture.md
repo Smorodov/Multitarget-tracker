@@ -237,8 +237,8 @@ classDiagram
   одновременно `RotatedRect` и `Rect`; конструкторы из `Rect`/`RotatedRect`
   согласуют их (`B2RRect`/`R2BRect`), размеры принудительно ≥ 1 только для
   `m_rrect` в части конструкторов. `m_boxMask` — маска сегментации (заполняется
-  TensorRT-детектором), `m_localCartesian` — координаты центра (в метрах ENU)
-  для геопривязки, заполняются приложением.
+  DNN-детекторами: OpenCV DNN и TensorRT), `m_localCartesian` — координаты
+  центра (в метрах ENU) для геопривязки, заполняются приложением.
 * **`CTrack`** (`src/Tracker/track.h`) — внутренняя цель: фильтр, последний
   регион, траектория, тип с «сглаживанием» (`m_currType`/`m_lastType`),
   ReID-эмбеддинг/гистограмма, метрическая траектория для скорости, флаг
@@ -507,10 +507,27 @@ VIBE обновляется в OpenMP-цикле и использует thread-
 * `ParseOldYOLO` — `DetectionOutput`/`Region` (YOLOv3/v4, SSD);
 * `ParseYOLOv5/8/9/10/11` — `[N, C]`/`[C, N]` выходы;
 * `ParseYOLOv5_8_11_obb` — повёрнутые боксы;
-* `ParseYOLOv5_8_11_seg`, `ParseYOLOEMask` — только боксы (маски не извлекаются);
+* `ParseYOLOv5_8_11_seg`, `ParseYOLOv26_seg`, `ParseYOLOEMask` — боксы **и**
+  сегментационные маски (roadmap M3). Prototype-выход (`1xCxHxW`, квадратная
+  сетка) выбирается по форме, а не по индексу/имени; из строки детекции
+  берутся 32 коэффициента маски, поддерживаются раскладки `4+nc+32`
+  (YOLOv8/v11/YOLOE), `5+nc+32` с objectness (YOLOv5/v7) и `6+32`
+  (YOLOv26). Маски декодируются **после** `nms3` (`AttachMasks`), чтобы
+  платить за `sigmoid(coeffs * protos)` только для выживших регионов:
+  результат сравнивается с порогом 0.5 и кладётся в `CRegion::m_boxMask`
+  размером `m_brect`, с учётом кропа (часть региона вне кропа остаётся 0).
 * `ParseRFDETR`, `ParseRFDETR_IS` — два выхода (boxes, labels);
 * `ParseDFINE`, `ParseDFINE_IS`, `ParseYOLOv26*` — выходы DETR-подобных моделей;
-* `ParseYOLOE` — YOLOE.
+* `ParseYOLOE` — YOLOE (боксы).
+
+Для сегментационных `net_type` (`YOLOV5/V7/V8/V11/V26Mask`, `YOLOEMask`)
+модель обязана иметь второй выход с прототипами: `ExpectedOutCount` требует
+два выхода, иначе детектор сообщает о несовпадении `net_type` и модели.
+`YOLOV7Mask` маршрутизируется в общий seg-парсер, но вендоренный экспорт
+`yolov7-seg*.onnx` не импортируется OpenCV DNN (`Expand`), поэтому реально
+он остаётся TensorRT-моделью; `yolo26m-seg.onnx` в OpenCV 4.14 исполняется
+некорректно (NMS-free голова: одинаковые score/class во всех строках, тогда
+как ONNX Runtime даёт детекции) — парсинг v26 покрыт синтетическими тестами.
 
 ### 7.4 ONNXTensorRTDetector + tensorrt_onnx
 
@@ -535,8 +552,10 @@ ONNX/TensorRT-бэкендом не поддерживаются: `YoloONNXImpl:
 с понятным сообщением (для них остаётся OpenCV DNN). Тип по умолчанию —
 `YOLOV8`.
 
-Для сегментационных моделей заполняется `Result::m_boxMask`, который затем
-попадает в `CRegion::m_boxMask` и используется при отрисовке/карте движения.
+Сегментационные модели заполняют `m_boxMask` в обоих DNN-бэкендах: TensorRT
+парсеры декодируют маску внутри `GetResult`, OpenCV DNN — в `AttachMasks`
+после `nms3`; маска попадает в `CRegion::m_boxMask` и используется при
+отрисовке/карте движения.
 
 ### 7.5 Постпроцессор треков (классификатор + VSR)
 

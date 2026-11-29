@@ -245,7 +245,14 @@ M20–M23 и CMake-пакет исправлены 2026-11-15 — карточк
 
 ### M3. Функциональное развитие (после стабилизации)
 
-- [ ] Сегментационные маски для OpenCV DNN (сейчас только TensorRT).
+- [x] Сегментационные маски для OpenCV DNN (сейчас только TensorRT)
+      *(2026-11-29: prototype-маски YOLOv5/v7/v8/v11/v26-seg и YOLOE
+      декодируются в `OCVDNNDetector` после NMS и попадают в
+      `CRegion::m_boxMask`; кроп-режим учитывается. Проверено на реальных
+      yolo11s/yolov8s-seg и YOLOE; экспорт yolo26m-seg и вендоренный
+      yolov7-seg под OpenCV 4.14 неисполнимы (нужен OpenCV 5 / другой
+      экспорт), их парсинг покрыт синтетическими тестами — см.
+      `docs/architecture.md` §7.3)*.
 - [x] Полноценная поддержка `FilterRRect` (включая acceleration/UKF)
       *(2026-11-19: linear CV/CA + UKF/AUKF, корректный угол, потерянные
       кадры, Mahalanobis; sensitivity-тесты — см. карточку в архиве)*.
