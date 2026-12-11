@@ -1,8 +1,16 @@
 #pragma once
 
-#include <vector>
-#include <string>
+#include <algorithm>
+#include <cassert>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <iostream>
 #include <map>
+#include <string>
+#include <system_error>
+#include <vector>
 
 #ifdef HAVE_EXPERIMENTAL_FILESYSTEM
 #include <experimental/filesystem>
@@ -12,7 +20,13 @@ namespace fs = std::experimental::filesystem;
 namespace fs = std::filesystem;
 #endif
 
-#include <opencv2/opencv.hpp>
+// Only the OpenCV modules used by this header: the old umbrella
+// <opencv2/opencv.hpp> pulled every module (video, dnn, features2d, ...) into
+// each translation unit that included defines.h (roadmap M41).
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
 #include "object_types.h"
 #include "Export.h"
 
@@ -24,8 +38,6 @@ namespace mtracking
 
 typedef float track_t;
 typedef cv::Point_<track_t> Point_t;
-#define El_t CV_32F
-#define Mat_t CV_32FC
 
 typedef std::vector<int> assignments_t;
 typedef std::vector<track_t> distMatrix_t;
@@ -54,17 +66,36 @@ public:
     {
         return std::to_string(m_val);
     }
+    ///
+    /// \brief Str2ID
+    /// Parses a decimal id. A malformed or out-of-range string yields the
+    /// default id (0) instead of throwing std::invalid_argument/std::out_of_range:
+    /// the callers are log/config parsers that must not abort the process
+    /// (roadmap M31).
+    ///
     static TrackID Str2ID(const std::string& id)
     {
-        return TrackID(std::stoi(id));
+        value_type value{};
+        const char* const begin = id.data();
+        const char* const end = begin + id.size();
+        const std::from_chars_result res = std::from_chars(begin, end, value);
+        if (res.ec != std::errc() || res.ptr != end)
+            return TrackID();
+        return TrackID(value);
     }
     TrackID NextID() const
     {
         return TrackID(m_val + 1);
     }
+    ///
+    /// \brief ID2Module
+    /// Id of the module this track belongs to, in [0, module). A zero module
+    /// size has no meaning and used to divide by zero (roadmap M31); it is
+    /// treated as a single module.
+    ///
     size_t ID2Module(size_t module) const
     {
-        return m_val % module;
+        return module == 0 ? 0 : m_val % module;
     }
 
     value_type m_val{ 0 };

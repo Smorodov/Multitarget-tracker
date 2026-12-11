@@ -13,12 +13,46 @@
   output is selected by shape, not by index/name.
 - `nms3` gained an optional `srcIndices` out-parameter with the kept source
   indices, used by the segmentation mask pass.
+- `TrackingObject::GetTrajectoryf()` returns the trajectory as
+  `std::vector<Point_t>` without the integer rounding of `GetTrajectory()`
+  (roadmap M43); it is also exposed to Python as `GetTrajectoryf()` with
+  `pymtracking.pyi` stubs.
+- `src/util/Draw.h` (track box / trajectory / label drawing) and
+  `src/util/CommandLine.h` (capture/playback CLI keys) shared by the `example`
+  and `async_detector` apps (roadmap M45).
 
 ### Changed
 
 - Segmentation `net_type`s (`YOLO*Mask`, `YOLOEMask`) now require the mask
   prototype output (`ExpectedOutCount` == 2); a model without it is reported
   as a `net_type` mismatch instead of silently returning boxes only.
+- `Trace` stores its points behind a copy-on-write `std::shared_ptr`; copying a
+  `Trace` into a `TrackingObject` is now O(1) and the snapshot stays immutable
+  when the track is updated (roadmap M3). The public type of
+  `TrackingObject::m_trace` is unchanged, so existing code keeps compiling.
+- `defines.h` no longer includes the OpenCV umbrella header `<opencv2/opencv.hpp>`
+  (only `core`, `imgproc`, `imgcodecs`) and no longer defines the `El_t`/`Mat_t`
+  macros; internal code uses `CV_32F`/`CV_32FC1` (roadmap M41). Headers that
+  relied on the transitive includes now include what they use.
+- `TrackingObject::IsRobust` is a pure `const` query; the mutable
+  `m_lastRobust` cache was removed, so unrelated code no longer observes (or
+  races on) the last call's result (roadmap M42). Code that used to read
+  `m_lastRobust` must use the return value of `IsRobust`.
+- `GetTrajectory()` now rounds explicitly (`cvRound`) instead of relying on
+  truncating float-to-int conversion (roadmap M43).
+
+### Fixed
+
+- M3, M27, M31, M34, M35, M37, M38, M41 — see `docs/roadmap-archive.md`:
+  `GetTracks` no longer copies trajectory history; the first trace point of a
+  non-ReID track is the object center; `TrackID::Str2ID`/`ID2Module` no longer
+  throw/divide by zero; CVAT export uses UTC with a matching offset, escapes
+  XML and clamps an empty frame range; the CSV log accepts short file names and
+  writes the track id; README and `data/settings.ini` match the code.
+- M42–M45 — see `docs/roadmap-archive.md`: `IsRobust` no longer mutates the
+  object, ByteTrack clamps degenerate detection boxes before the Kalman filter
+  (no NaN in `GetTracks`), and the duplicated drawing/CLI code of the two apps
+  is now shared.
 
 ## 2.0.0 (2026-11-28)
 

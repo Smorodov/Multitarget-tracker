@@ -54,6 +54,17 @@
 > VisDrone ReID поднимает IDF1 0.196 → 0.300, но на MOT20 агрессивный
 > вес 0.5/0.5 ухудшает метрики; рабочая точка 0.2 ReID даёт 0.266 → 0.274.
 
+> **Дополнение (2026-12-11).** Закрыты M3 (копирование траекторий в
+> `GetTracks`), M27 (первая точка траектории), M31 (`TrackID`), M34 (CVAT),
+> M35 (`ResultsLog`), M37 (README), M38 (`data/settings.ini`) и M41
+> (`defines.h`). Карточки — в `docs/roadmap-archive.md`.
+>
+> **Дополнение (2026-12-11, продолжение).** Закрыты M42–M45:
+> `TrackingObject::IsRobust` стал чистым (`const` без `mutable`-поля),
+> добавлен `GetTrajectoryf` с субпиксельной точностью, ByteTrack санитайзит
+> вырожденные боксы (нет NaN), общая отрисовка и CLI-ключи вынесены в
+> `src/util`. Карточки — в `docs/roadmap-archive.md`.
+
 ## 1. Легенда приоритетов
 
 | Приоритет | Значение | Что делать |
@@ -82,21 +93,9 @@
 
 | ID | Приоритет | Кратко | Где |
 |---|---|---|---|
-| **M3** | P2 | `GetTracks` копирует все траектории (часть про `CalcEmbeddins` уже исправлена) | `BaseTracker.cpp:97-107`, `track.cpp:689-701` |
-| **M27** | P3 | `CTrack` ctor №1 смещает первую точку траектории на `height/2`, ctor №2 — нет | `track.cpp:55` vs `110` |
-| **M31** | P3 | `TrackID::ID2Module(0)` → деление на 0; `Str2ID` бросает `std::invalid_argument` | `defines.h:53-64` |
 | **M32** | P3 | `TrackerSettings::EmbeddingParams` использует `assert` в конструкторе (в Release не проверяет) | `TrackerSettings.h:216-224` |
-| **M34** | P3 | CVAT: жёстко `+00:00` при `localtime`; нет экранирования XML; `stop_frame = -1` при `framesCount = 0` | `example/cvatAnnotationsGenerator.h:183,199-208` |
-| **M35** | P3 | `ResultsLog`: файл не открывается при имени ≤ 5 символов; CSV без ID трека | `example/FileLogger.h:29-38,109-125` |
-| **M37** | P3 | README: `#include <mtracking/Ctracker.h>` (файла нет), устаревшие разделы/опции | `README.md:112` |
-| **M38** | P3 | `data/settings.ini`: опечатка `inference_precison`; устаревшие `TrackMIL...`, `MatchBipart`, «speed in pixels» | `data/settings.ini:50,76-95,138` |
 | **M39** | P3 | `data/settings_yolov8.ini` содержит абсолютные пути разработчика (`C:/work/...`) | `data/settings_yolov8.ini:29-31` |
-| **M40** | P3 | CI: дефолтная сборка и Python 3.12; нет санитайзеров, интеграционных тестов, конфигураций TensorRT/UKF/CarsCounting | `.github/workflows/*.yml` |
-| **M41** | P3 | `defines.h` тянет `opencv2/opencv.hpp` целиком, использует макросы `El_t`/`Mat_t`, не включает `<chrono>` напрямую | `src/mtracking/defines.h:1-29` |
-| **M42** | P3 | `TrackingObject::IsRobust` меняет `mutable m_lastRobust` в константном методе — не потокобезопасно | `trajectory.h:214,260` |
-| **M43** | P3 | `GetTrajectory` возвращает `vector<cv::Point>` (округление), теряя субпиксельную точность | `trajectory.h:290-298` |
-| **M44** | P3 | `GetTracks` в `BYTETracker` строит `RotatedRect` из 3 точек — NaN при вырожденном прямоугольнике | `BYTETracker.cpp:34`, `defines.h:185-193` |
-| **M45** | P3 | `AsyncDetector`/`VideoExample` дублируют код логгеров, отрисовки, CLI | `async_detector/*`, `example/*` |
+| **M40** | P3 | CI: нет Windows/MSVC, интеграционных тестов, конфигураций `BUILD_ASYNC_DETECTOR`/CarsCounting/UKF; санитайзеры покрывают только `-e=1` | `.github/workflows/*.yml` |
 
 ---
 
@@ -111,12 +110,10 @@
 
 ### 4.1 Производительность
 
-M1, M2, M4, M5 и часть M3 (`CalcEmbeddins`) исправлены 2026-11-15 —
-карточки в `docs/roadmap-archive.md`.
-
-* `GetTracks` копирует траектории (остаток M3). Для UI/логов достаточно
-  `TrackingObject` без полной истории или с `shared_ptr` на неизменяемую
-  траекторию.
+M1, M2, M4, M5 и M3 (`CalcEmbeddins` и копирование траекторий в `GetTracks`)
+исправлены — карточки в `docs/roadmap-archive.md`. `Trace` теперь хранит точки
+за copy-on-write `shared_ptr`: снимок `TrackingObject` стоит O(1) и остаётся
+неизменяемым после следующего `Update`.
 
 ### 4.2 Надёжность и численные методы
 
@@ -128,15 +125,18 @@ M1, M2, M4, M5 и часть M3 (`CalcEmbeddins`) исправлены 2026-11-1
 
 ### 4.3 API и архитектура
 
-* Разделить `TrackerSettings` на `TrackerSettings` и `DetectorSettings`
-  (или вложенные структуры), оставив совместимый парсер.
-* Отделить публичные заголовки (`BaseTracker.h`, `TrackerSettings.h`,
-  `trajectory.h`, типы) от внутренних (`track.h`, `Kalman.h`,
-  `ShortPathCalculator.h`); обновить `PUBLIC_HEADER`/install.
-* Ввести `DetectorFactory`-регистрацию вместо `switch` (упрощает
-  добавление моделей и тестирование).
-* Для парсеров DNN: выбирать выходы по именам, а не по индексам,
-  проверять глубину/размеры тензоров.
+Пункты этой группы закрыты рефакторингом M2 (фазы 1–3, см.
+`docs/m2-refactoring-plan.md` и `docs/roadmap-archive.md`):
+
+* ~~Разделить `TrackerSettings` на `TrackerSettings` и `DetectorSettings`~~ —
+  `DetectorSettings` выделен, `TrackerSettings` наследует его при совместимом
+  парсере.
+* ~~Отделить публичные заголовки от внутренних~~ — устанавливаются только
+  публичные заголовки (`PUBLIC_HEADER`/install).
+* ~~Ввести `DetectorFactory`-регистрацию вместо `switch`~~ —
+  `RegisterDetector`/`RegisterTracker`.
+* ~~Для парсеров DNN: выбирать выходы по именам~~ — выходы ищутся по имени и
+  проверяются по форме (глубине/размерам тензоров).
 
 ### 4.4 Сборка и упаковка
 
@@ -156,11 +156,13 @@ M20–M23 и CMake-пакет исправлены 2026-11-15 — карточк
 
 ### 4.5 Документация
 
-* README: актуальный include (`BaseTracker.h`), актуальные опции сборки,
-  пример Python, список поддерживаемых моделей и ограничений (M37).
-* `data/settings*.ini`: убрать опечатки/устаревшие значения, не хранить
-  абсолютные пути (M38, M39).
-* Добавить `docs/` (этот файл, `architecture.md`, `gpu-pipeline.md`) в README.
+* ~~README: актуальный include, опции сборки, пример Python, список
+  поддерживаемых моделей и ограничений~~ — сделано (M37).
+* `data/settings*.ini`: опечатка `inference_precison` и устаревшие значения в
+  `data/settings.ini` исправлены (M38); остальные `settings_*.ini` содержат те
+  же устаревшие комментарии, а `settings_yolov8.ini` — абсолютные пути
+  разработчика (M39).
+* ~~Добавить `docs/` в README~~ — сделано (M37).
 * Единицы величин (dt, velocity, static time, minAreaRadius*,
   maxTraceLength) задокументированы (2026-11-19) — `docs/architecture.md` §6.5.
 

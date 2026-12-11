@@ -51,7 +51,7 @@ cv::Mat MakeAccelerationTransition(int dims, track_t dt)
 {
     const int size = dims * 3;
     const track_t halfDt2 = static_cast<track_t>(0.5) * dt * dt;
-    cv::Mat transition = cv::Mat::eye(size, size, Mat_t(1));
+    cv::Mat transition = cv::Mat::eye(size, size, CV_32FC1);
     for (int i = 0; i < dims; ++i)
     {
         transition.at<track_t>(i, dims + i) = dt;
@@ -78,7 +78,7 @@ cv::Mat MakeAccelerationProcessNoise(int dims, track_t dt, track_t accelNoiseMag
     const track_t q23 = dt;
     const track_t q33 = static_cast<track_t>(1);
 
-    cv::Mat noise = cv::Mat::zeros(size, size, Mat_t(1));
+    cv::Mat noise = cv::Mat::zeros(size, size, CV_32FC1);
     for (int i = 0; i < dims; ++i)
     {
         noise.at<track_t>(i, i) = q11;
@@ -150,7 +150,7 @@ void TKalmanFilter::CreateLinear(Point_t xy0, Point_t xyv0)
     // 4 state variables, 2 measurements
     m_velocityXInd = 2; // vx
     m_velocityYInd = 3; // vy
-    m_linearKalman.init(4, 2, 0, El_t);
+    m_linearKalman.init(4, 2, 0, CV_32F);
     // Transition cv::Matrix
     m_linearKalman.transitionMatrix = cv::Mat_<track_t>({ 4, 4 },
                                       { 1, 0, m_deltaTime, 0,
@@ -205,7 +205,7 @@ void TKalmanFilter::CreateLinear(cv::Rect_<track_t> rect0, Point_t rectv0)
     // 8 state variables (x, y, width, height, vx, vy, vw, vh), 4 measurements (x, y, width, height)
     m_velocityXInd = 4; // vx
     m_velocityYInd = 5; // vy
-    m_linearKalman.init(8, 4, 0, El_t);
+    m_linearKalman.init(8, 4, 0, CV_32F);
     // Transition cv::Matrix
     m_linearKalman.transitionMatrix = cv::Mat_<track_t>({ 8, 8 },
         { 1, 0, 0, 0, m_deltaTime, 0,           0,           0,
@@ -277,7 +277,7 @@ void TKalmanFilter::CreateLinear(cv::RotatedRect rrect0, Point_t rrectv0)
 	// 10 state variables (x, y, width, height, angle, vx, vy, vw, vh, vangle), 5 measurements (x, y, width, height, angle)
 	m_velocityXInd = 5; // vx
 	m_velocityYInd = 6; // vy
-	m_linearKalman.init(10, 5, 0, El_t);
+	m_linearKalman.init(10, 5, 0, CV_32F);
 	// Transition cv::Matrix
     m_linearKalman.transitionMatrix = cv::Mat_<track_t>({ 10, 10 },
                                      { 1, 0, 0, 0, 0, m_deltaTime, 0,           0,           0,           0,
@@ -351,7 +351,7 @@ void TKalmanFilter::CreateLinearAcceleration(Point_t xy0, Point_t xyv0)
     // 6 state variables (x, y, vx, vy, ax, ay), 2 measurements
     m_velocityXInd = 2; // vx
     m_velocityYInd = 3; // vy
-    m_linearKalman.init(6, 2, 0, El_t);
+    m_linearKalman.init(6, 2, 0, CV_32F);
     // Transition cv::Matrix
     const track_t dt = m_deltaTime;
     const track_t dt2 = 0.5f * m_deltaTime * m_deltaTime;
@@ -402,7 +402,7 @@ void TKalmanFilter::CreateLinearAcceleration(cv::Rect_<track_t> rect0, Point_t r
     // 12 state variables (x, y, width, height, vx, vy, vw, vh, ax, ay, aw, ah), 4 measurements (x, y, width, height)
     m_velocityXInd = 4; // vx
     m_velocityYInd = 5; // vy
-    m_linearKalman.init(12, 4, 0, El_t);
+    m_linearKalman.init(12, 4, 0, CV_32F);
     // Transition cv::Matrix
     const track_t dt = m_deltaTime;
     const track_t dt2 = 0.5f * m_deltaTime * m_deltaTime;
@@ -473,7 +473,7 @@ void TKalmanFilter::CreateLinearAcceleration(cv::RotatedRect rrect0, Point_t rre
     // 5 measurements (x, y, width, height, angle).
     m_velocityXInd = 5; // vx
     m_velocityYInd = 6; // vy
-    m_linearKalman.init(15, 5, 0, El_t);
+    m_linearKalman.init(15, 5, 0, CV_32F);
     m_linearKalman.transitionMatrix = MakeAccelerationTransition(5, m_deltaTime);
 
     // init...
@@ -618,15 +618,15 @@ void TKalmanFilter::CreateUnscented(Point_t xy0, Point_t xyv0)
     int DP = 6;
     int CP = 0;
 
-    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, Mat_t(1));
+    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, CV_32FC1);
     for (int i = 0; i < DP; ++i)
         processNoiseCov.at<track_t>(i, i) = 1e-3f;
 
-    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, Mat_t(1));
+    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, CV_32FC1);
     measurementNoiseCov.at<track_t>(0, 0) = 1e-6f;
     measurementNoiseCov.at<track_t>(1, 1) = 1e-6f;
 
-    cv::Mat initState(DP, 1, Mat_t(1));
+    cv::Mat initState(DP, 1, CV_32FC1);
     initState.at<track_t>(0, 0) = xy0.x;
     initState.at<track_t>(1, 0) = xy0.y;
     initState.at<track_t>(2, 0) = xyv0.x;
@@ -634,11 +634,11 @@ void TKalmanFilter::CreateUnscented(Point_t xy0, Point_t xyv0)
     initState.at<track_t>(4, 0) = 0;
     initState.at<track_t>(5, 0) = 0;
 
-    cv::Mat P = 1e-6f * cv::Mat::eye(DP, DP, Mat_t(1));
+    cv::Mat P = 1e-6f * cv::Mat::eye(DP, DP, CV_32FC1);
 
     cv::Ptr<AcceleratedModel> model(new AcceleratedModel(m_deltaTime, UkfModelKind::Point));
     kalman::UnscentedKalmanFilterParams params(DP, MP, CP, 0, 0, model);
-    params.dataType = Mat_t(1);
+    params.dataType = CV_32FC1;
     params.stateInit = initState.clone();
     params.errorCovInit = P.clone();
     params.measurementNoiseCov = measurementNoiseCov.clone();
@@ -663,7 +663,7 @@ void TKalmanFilter::CreateUnscented(cv::Rect_<track_t> rect0, Point_t rectv0)
     int DP = 8;
     int CP = 0;
 
-    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, Mat_t(1));
+    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, CV_32FC1);
     processNoiseCov.at<track_t>(0, 0) = 1e-3f;
     processNoiseCov.at<track_t>(1, 1) = 1e-3f;
     processNoiseCov.at<track_t>(2, 2) = 1e-3f;
@@ -673,13 +673,13 @@ void TKalmanFilter::CreateUnscented(cv::Rect_<track_t> rect0, Point_t rectv0)
     processNoiseCov.at<track_t>(6, 6) = 1e-3f;
     processNoiseCov.at<track_t>(7, 7) = 1e-3f;
 
-    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, Mat_t(1));
+    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, CV_32FC1);
     measurementNoiseCov.at<track_t>(0, 0) = 1e-3f;
     measurementNoiseCov.at<track_t>(1, 1) = 1e-3f;
     measurementNoiseCov.at<track_t>(2, 2) = 1e-3f;
     measurementNoiseCov.at<track_t>(3, 3) = 1e-3f;
 
-    cv::Mat initState(DP, 1, Mat_t(1));
+    cv::Mat initState(DP, 1, CV_32FC1);
     initState.at<track_t>(0, 0) = rect0.x;
     initState.at<track_t>(1, 0) = rect0.y;
     initState.at<track_t>(2, 0) = rectv0.x;
@@ -689,11 +689,11 @@ void TKalmanFilter::CreateUnscented(cv::Rect_<track_t> rect0, Point_t rectv0)
     initState.at<track_t>(6, 0) = rect0.width;
     initState.at<track_t>(7, 0) = rect0.height;
 
-    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, Mat_t(1));
+    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, CV_32FC1);
 
     cv::Ptr<AcceleratedModel> model(new AcceleratedModel(m_deltaTime, UkfModelKind::Rect));
     kalman::UnscentedKalmanFilterParams params(DP, MP, CP, 0, 0, model);
-    params.dataType = Mat_t(1);
+    params.dataType = CV_32FC1;
     params.stateInit = initState.clone();
     params.errorCovInit = P.clone();
     params.measurementNoiseCov = measurementNoiseCov.clone();
@@ -718,15 +718,15 @@ void TKalmanFilter::CreateAugmentedUnscented(Point_t xy0, Point_t xyv0)
     int DP = 6;
     int CP = 0;
 
-    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, Mat_t(1));
+    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, CV_32FC1);
     for (int i = 0; i < DP; ++i)
         processNoiseCov.at<track_t>(i, i) = 1e-3f;
 
-    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, Mat_t(1));
+    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, CV_32FC1);
     measurementNoiseCov.at<track_t>(0, 0) = 1e-6f;
     measurementNoiseCov.at<track_t>(1, 1) = 1e-6f;
 
-    cv::Mat initState(DP, 1, Mat_t(1));
+    cv::Mat initState(DP, 1, CV_32FC1);
     initState.at<track_t>(0, 0) = xy0.x;
     initState.at<track_t>(1, 0) = xy0.y;
     initState.at<track_t>(2, 0) = xyv0.x;
@@ -734,11 +734,11 @@ void TKalmanFilter::CreateAugmentedUnscented(Point_t xy0, Point_t xyv0)
     initState.at<track_t>(4, 0) = 0;
     initState.at<track_t>(5, 0) = 0;
 
-    cv::Mat P = 1e-6f * cv::Mat::eye(DP, DP, Mat_t(1));
+    cv::Mat P = 1e-6f * cv::Mat::eye(DP, DP, CV_32FC1);
 
     cv::Ptr<AcceleratedModel> model(new AcceleratedModel(m_deltaTime, UkfModelKind::Point));
     kalman::AugmentedUnscentedKalmanFilterParams params(DP, MP, CP, 0, 0, model);
-    params.dataType = Mat_t(1);
+    params.dataType = CV_32FC1;
     params.stateInit = initState.clone();
     params.errorCovInit = P.clone();
     params.measurementNoiseCov = measurementNoiseCov.clone();
@@ -763,7 +763,7 @@ void TKalmanFilter::CreateAugmentedUnscented(cv::Rect_<track_t> rect0, Point_t r
     int DP = 8;
     int CP = 0;
 
-    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, Mat_t(1));
+    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, CV_32FC1);
     processNoiseCov.at<track_t>(0, 0) = 1e-3f;
     processNoiseCov.at<track_t>(1, 1) = 1e-3f;
     processNoiseCov.at<track_t>(2, 2) = 1e-3f;
@@ -773,13 +773,13 @@ void TKalmanFilter::CreateAugmentedUnscented(cv::Rect_<track_t> rect0, Point_t r
     processNoiseCov.at<track_t>(6, 6) = 1e-3f;
     processNoiseCov.at<track_t>(7, 7) = 1e-3f;
 
-    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, Mat_t(1));
+    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, CV_32FC1);
     measurementNoiseCov.at<track_t>(0, 0) = 1e-3f;
     measurementNoiseCov.at<track_t>(1, 1) = 1e-3f;
     measurementNoiseCov.at<track_t>(2, 2) = 1e-3f;
     measurementNoiseCov.at<track_t>(3, 3) = 1e-3f;
 
-    cv::Mat initState(DP, 1, Mat_t(1));
+    cv::Mat initState(DP, 1, CV_32FC1);
     initState.at<track_t>(0, 0) = rect0.x;
     initState.at<track_t>(1, 0) = rect0.y;
     initState.at<track_t>(2, 0) = rectv0.x;
@@ -789,11 +789,11 @@ void TKalmanFilter::CreateAugmentedUnscented(cv::Rect_<track_t> rect0, Point_t r
     initState.at<track_t>(6, 0) = rect0.width;
     initState.at<track_t>(7, 0) = rect0.height;
 
-    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, Mat_t(1));
+    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, CV_32FC1);
 
     cv::Ptr<AcceleratedModel> model(new AcceleratedModel(m_deltaTime, UkfModelKind::Rect));
     kalman::AugmentedUnscentedKalmanFilterParams params(DP, MP, CP, 0, 0, model);
-    params.dataType = Mat_t(1);
+    params.dataType = CV_32FC1;
     params.stateInit = initState.clone();
     params.errorCovInit = P.clone();
     params.measurementNoiseCov = measurementNoiseCov.clone();
@@ -818,15 +818,15 @@ void TKalmanFilter::CreateUnscented(cv::RotatedRect rrect0, Point_t rrectv0)
     int DP = 10;
     int CP = 0;
 
-    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, Mat_t(1));
+    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, CV_32FC1);
     for (int i = 0; i < DP; ++i)
         processNoiseCov.at<track_t>(i, i) = 1e-3f;
 
-    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, Mat_t(1));
+    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, CV_32FC1);
     for (int i = 0; i < MP; ++i)
         measurementNoiseCov.at<track_t>(i, i) = 1e-3f;
 
-    cv::Mat initState(DP, 1, Mat_t(1));
+    cv::Mat initState(DP, 1, CV_32FC1);
     initState.at<track_t>(0, 0) = rrect0.center.x;
     initState.at<track_t>(1, 0) = rrect0.center.y;
     initState.at<track_t>(2, 0) = rrectv0.x;
@@ -838,11 +838,11 @@ void TKalmanFilter::CreateUnscented(cv::RotatedRect rrect0, Point_t rrectv0)
     initState.at<track_t>(8, 0) = rrect0.angle;
     initState.at<track_t>(9, 0) = 0;
 
-    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, Mat_t(1));
+    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, CV_32FC1);
 
     cv::Ptr<AcceleratedModel> model(new AcceleratedModel(m_deltaTime, UkfModelKind::RRect));
     kalman::UnscentedKalmanFilterParams params(DP, MP, CP, 0, 0, model);
-    params.dataType = Mat_t(1);
+    params.dataType = CV_32FC1;
     params.stateInit = initState.clone();
     params.errorCovInit = P.clone();
     params.measurementNoiseCov = measurementNoiseCov.clone();
@@ -867,15 +867,15 @@ void TKalmanFilter::CreateAugmentedUnscented(cv::RotatedRect rrect0, Point_t rre
     int DP = 10;
     int CP = 0;
 
-    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, Mat_t(1));
+    cv::Mat processNoiseCov = cv::Mat::zeros(DP, DP, CV_32FC1);
     for (int i = 0; i < DP; ++i)
         processNoiseCov.at<track_t>(i, i) = 1e-3f;
 
-    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, Mat_t(1));
+    cv::Mat measurementNoiseCov = cv::Mat::zeros(MP, MP, CV_32FC1);
     for (int i = 0; i < MP; ++i)
         measurementNoiseCov.at<track_t>(i, i) = 1e-3f;
 
-    cv::Mat initState(DP, 1, Mat_t(1));
+    cv::Mat initState(DP, 1, CV_32FC1);
     initState.at<track_t>(0, 0) = rrect0.center.x;
     initState.at<track_t>(1, 0) = rrect0.center.y;
     initState.at<track_t>(2, 0) = rrectv0.x;
@@ -887,11 +887,11 @@ void TKalmanFilter::CreateAugmentedUnscented(cv::RotatedRect rrect0, Point_t rre
     initState.at<track_t>(8, 0) = rrect0.angle;
     initState.at<track_t>(9, 0) = 0;
 
-    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, Mat_t(1));
+    cv::Mat P = 1e-3f * cv::Mat::eye(DP, DP, CV_32FC1);
 
     cv::Ptr<AcceleratedModel> model(new AcceleratedModel(m_deltaTime, UkfModelKind::RRect));
     kalman::AugmentedUnscentedKalmanFilterParams params(DP, MP, CP, 0, 0, model);
-    params.dataType = Mat_t(1);
+    params.dataType = CV_32FC1;
     params.stateInit = initState.clone();
     params.errorCovInit = P.clone();
     params.measurementNoiseCov = measurementNoiseCov.clone();
@@ -1004,7 +1004,7 @@ Point_t TKalmanFilter::Update(Point_t pt, bool dataCorrect)
 
     if (m_initialized)
     {
-        cv::Mat measurement(2, 1, Mat_t(1));
+        cv::Mat measurement(2, 1, CV_32FC1);
         if (!dataCorrect)
         {
             measurement.at<track_t>(0) = m_lastPointResult.x;  //update using prediction
@@ -1177,7 +1177,7 @@ cv::Rect TKalmanFilter::Update(cv::Rect rect, bool dataCorrect)
 
     if (m_initialized)
     {
-        cv::Mat measurement(4, 1, Mat_t(1));
+        cv::Mat measurement(4, 1, CV_32FC1);
         if (!dataCorrect)
         {
             measurement.at<track_t>(0) = m_lastRectResult.x;  // update using prediction
@@ -1380,7 +1380,7 @@ cv::RotatedRect TKalmanFilter::Update(cv::RotatedRect rrect, bool dataCorrect)
 
 	if (m_initialized)
 	{
-		cv::Mat measurement(5, 1, Mat_t(1));
+		cv::Mat measurement(5, 1, CV_32FC1);
 		if (!dataCorrect)
 		{
 			measurement.at<track_t>(0) = m_lastRRectResult.center.x;  // update using prediction
@@ -1571,7 +1571,7 @@ void TKalmanFilter::GetPredictionAndInnovCov(cv::Mat& innovCov, cv::Mat& predict
         //   point: x, y, vx, vy, ax, ay                       (mp = 2)
         //   rect:  x, y, vx, vy, ax, ay, w, h                 (mp = 4)
         //   rrect: x, y, vx, vy, ax, ay, w, h, angle, vangle  (mp = 5)
-        cv::Mat H = cv::Mat::zeros(mp, dp, Mat_t(1));
+        cv::Mat H = cv::Mat::zeros(mp, dp, CV_32FC1);
         if (mp == 2 && dp == 6)
         {
             H.at<track_t>(0, 0) = 1;

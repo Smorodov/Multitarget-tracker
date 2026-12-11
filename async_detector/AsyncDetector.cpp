@@ -1,4 +1,10 @@
 #include "AsyncDetector.h"
+
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/videoio.hpp>
+
+#include "util/Draw.h"
 #include "util/Logger.h"
 #include "util/Palette.h"
 
@@ -100,59 +106,6 @@ void AsyncDetector::Process()
 }
 
 ///
-/// \brief AsyncDetector::DrawTrack
-/// \param frame
-/// \param track
-/// \param drawTrajectory
-/// \param isStatic
-///
-void AsyncDetector::DrawTrack(cv::Mat frame,
-                             const TrackingObject& track,
-                             bool drawTrajectory)
-{
-    if (track.m_isStatic)
-    {
-#if (CV_VERSION_MAJOR >= 4)
-        cv::rectangle(frame, track.m_rrect.boundingRect(), cv::Scalar(255, 0, 255), 2, cv::LINE_AA);
-#else
-        cv::rectangle(frame, track.m_rrect.boundingRect(), cv::Scalar(255, 0, 255), 2, CV_AA);
-#endif
-    }
-    else
-    {
-#if (CV_VERSION_MAJOR >= 4)
-        cv::rectangle(frame, track.m_rrect.boundingRect(), cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
-#else
-        cv::rectangle(frame, track.m_rrect.boundingRect(), cv::Scalar(0, 255, 0), 1, CV_AA);
-#endif
-    }
-
-    if (drawTrajectory)
-    {
-        cv::Scalar cl = m_colors[track.m_ID.ID2Module(m_colors.size())];
-
-        for (size_t j = 0; j < track.m_trace.size() - 1; ++j)
-        {
-            const TrajectoryPoint& pt1 = track.m_trace.at(j);
-            const TrajectoryPoint& pt2 = track.m_trace.at(j + 1);
-#if (CV_VERSION_MAJOR >= 4)
-            cv::line(frame, pt1.m_prediction, pt2.m_prediction, cl, 1, cv::LINE_AA);
-#else
-            cv::line(frame, pt1.m_prediction, pt2.m_prediction, cl, 1, CV_AA);
-#endif
-            if (pt2.m_hasRaw)
-            {
-#if (CV_VERSION_MAJOR >= 4)
-                cv::circle(frame, pt2.m_prediction, 4, cl, 4, cv::LINE_AA);
-#else
-                cv::circle(frame, pt2.m_prediction, 4, cl, 4, CV_AA);
-#endif
-            }
-        }
-    }
-}
-
-///
 /// \brief AsyncDetector::DrawData
 /// \param frameinfo
 ///
@@ -168,46 +121,18 @@ void AsyncDetector::DrawData(frame_ptr frameInfo, int framesCounter, int currTim
     {
         if (track.m_isStatic)
         {
-            DrawTrack(frameInfo->m_frame, track, true);
+            mtutil::DrawTrackBox(frameInfo->m_frame, track, 2);
+            mtutil::DrawTrackTrace(frameInfo->m_frame, track, m_colors, true);
         }
-        else
+        else if (track.IsRobust(1,                       // Minimal trajectory size
+                                0.3f,                    // Minimal ratio raw_trajectory_points / trajectory_length
+                                cv::Size2f(0.1f, 8.0f))) // Min and max ratio: width / height
         {
-            if (track.IsRobust(1,          // Minimal trajectory size
-                               0.3f,                        // Minimal ratio raw_trajectory_points / trajectory_lenght
-                               cv::Size2f(0.1f, 8.0f)))      // Min and max ratio: width / height
-            {
-				//std::cout << TypeConverter::Type2Str(track.m_type) << " - " << track.m_rect << std::endl;
-
-                DrawTrack(frameInfo->m_frame, track, true);
-
-				std::string label = TypeConverter::Type2Str(track.m_type);// +": " + std::to_string(track.m_confidence);
-				int baseLine = 0;
-				cv::Size labelSize = cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.5, 1, &baseLine);
-
-                cv::Rect brect = track.m_rrect.boundingRect();
-				if (brect.x < 0)
-				{
-					brect.width = std::min(brect.width, frameInfo->m_frame.cols - 1);
-					brect.x = 0;
-				}
-				else if (brect.x + brect.width >= frameInfo->m_frame.cols)
-				{
-					brect.x = std::max(0, frameInfo->m_frame.cols - brect.width - 1);
-					brect.width = std::min(brect.width, frameInfo->m_frame.cols - 1);
-				}
-				if (brect.y - labelSize.height < 0)
-				{
-					brect.height = std::min(brect.height, frameInfo->m_frame.rows - 1);
-					brect.y = labelSize.height;
-				}
-				else if (brect.y + brect.height >= frameInfo->m_frame.rows)
-				{
-					brect.y = std::max(0, frameInfo->m_frame.rows - brect.height - 1);
-					brect.height = std::min(brect.height, frameInfo->m_frame.rows - 1);
-				}
-				DrawFilledRect(frameInfo->m_frame, cv::Rect(cv::Point(brect.x, brect.y - labelSize.height), cv::Size(labelSize.width, labelSize.height + baseLine)), cv::Scalar(200, 200, 200), 150);
-                cv::putText(frameInfo->m_frame, label, brect.tl(), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0));
-            }
+            mtutil::DrawTrackBox(frameInfo->m_frame, track, 1);
+            mtutil::DrawTrackTrace(frameInfo->m_frame, track, m_colors, true);
+            mtutil::DrawTrackLabel(frameInfo->m_frame, track,
+                                   TypeConverter::Type2Str(track.m_type), 0.5,
+                                   cv::FONT_HERSHEY_SIMPLEX);
         }
     }
 }

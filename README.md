@@ -65,18 +65,36 @@ interpretation are in [docs/reid.md](docs/reid.md).
 
 ## Documentation
 
+Project docs:
+
+- [docs/architecture.md](docs/architecture.md) — architecture, data flow, settings reference, units
+- [docs/roadmap.md](docs/roadmap.md) — open issues and the staged work plan
+- [docs/m2-refactoring-plan.md](docs/m2-refactoring-plan.md) — 2.0 API/namespace refactoring plan and status
+- [docs/reid.md](docs/reid.md) — ReID models, settings and benchmark interpretation
+- [docs/mot_bench.md](docs/mot_bench.md) — MOT benchmark protocol and the `mot_eval` tool
+- [docs/gpu-pipeline.md](docs/gpu-pipeline.md) — GPU decode/preprocess analysis (optional work)
+
 ### Core Components
 
 #### 1. Object Detectors
-Available through `CreateDetector` function with different `detectorType`:
+Available through the `BaseDetector`/`CreateDetector` registry with different `detectorType`:
 1. **Background Subtraction**:
-   - Built-in: VIBE (`tracking::Motion_VIBE`), SuBSENSE (`tracking::Motion_SuBSENSE`), LOBSTER (`tracking::Motion_LOBSTER`)
+   - Built-in: VIBE (`tracking::Motion_VIBE`)
    - OpenCV: MOG2 (`tracking::Motion_MOG2`)
-   - OpenCV Contrib: MOG (`tracking::Motion_MOG`), GMG (`tracking::Motion_GMG`), CNT (`tracking::Motion_CNT`)
+   - OpenCV Contrib (build with `USE_OCV_BGFG=ON`): MOG (`tracking::Motion_MOG`), GMG (`tracking::Motion_GMG`), CNT (`tracking::Motion_CNT`)
    - Foreground segmentation uses OpenCV contours producing `cv::RotatedRect`
 2. **Deep Learning Models**:
-   - OpenCV DNN module (`tracking::DNN_OCV`)
-   - TensorRT-accelerated YOLO (`tracking::Yolo_TensorRT`)
+   - OpenCV DNN module (`tracking::DNN_OCV`), including instance-segmentation masks
+   - TensorRT-accelerated YOLO (`tracking::ONNX_TENSORRT`, build with `BUILD_ONNX_TENSORRT=ON`)
+
+Supported OpenCV DNN `net_type` values: `YOLOV3`, `YOLOV4`, `YOLOV4_TINY`,
+`YOLOV5`, `YOLOV5_OBB`, `YOLOV5Mask`, `YOLOV6`, `YOLOV7`, `YOLOV7Mask`,
+`YOLOV8`, `YOLOV8_OBB`, `YOLOV8Mask`, `YOLOV9`, `YOLOV10`, `YOLOV11`,
+`YOLOV11_OBB`, `YOLOV11Mask`, `YOLOV12`, `YOLOV13`, `YOLOV26`, `YOLOV26_OBB`,
+`YOLOV26Mask`, `YOLOE`, `YOLOEMask`, `RFDETR`, `RFDETR_IS`, `DFINE`,
+`DFINE_IS`. A model whose outputs do not match its `net_type` is reported as a
+`net_type` mismatch during initialization instead of silently producing
+garbage.
 
 #### 2. Matching Algorithms
 For solving assignment problems:
@@ -112,15 +130,22 @@ When targets disappear:
 git clone https://github.com/Smorodov/Multitarget-tracker.git
 cd Multitarget-tracker
 mkdir build && cd build
-cmake . .. \
+cmake .. \
   -DUSE_OCV_BGFG=ON \
   -DUSE_OCV_KCF=ON \
   -DUSE_OCV_UKF=ON \
   -DBUILD_ONNX_TENSORRT=ON \
   -DBUILD_ASYNC_DETECTOR=ON \
   -DBUILD_CARS_COUNTING=ON
-make -j
+cmake --build . --config Release -j
 ```
+
+Main CMake options (all `OFF` by default unless noted): `MT_SHARED`, `MT_NATIVE`
+(CPU-specific tuning, off keeps the Release build portable), `MT_SANITIZERS`,
+`BUILD_EXAMPLES` (`ON`), `BUILD_CARS_COUNTING`, `BUILD_ASYNC_DETECTOR`,
+`BUILD_ONNX_TENSORRT`, `BUILD_MOT_EVAL` (`ON`), `MTRACKER_PYTHON`,
+`USE_OCV_DNN` (`ON`), `USE_OCV_BGFG`, `USE_OCV_KCF`, `USE_OCV_UKF`,
+`USE_GEOGRAPHICLIB`, `USE_CLIP`, `USE_VSR`, `SILENT_WORK`.
 
 #### Optional: RuCLIP classification
 
@@ -180,18 +205,32 @@ frame); `TrackPostProcessor` packs/reads CHW accordingly.
 
 
 ### Usage Guide
-Basic command syntax:
+Basic command syntax (see the usage message printed at startup or
+`example/main.cpp` for the full key list):
 ```bash
-./MultitargetTracker <video_path> [--example=<num>] [--start_frame=<num>] 
-                     [--end_frame=<num>] [--end_delay=<ms>] [--out=<filename>]
-                     [--show_logs] [--gpu] [--async] [--res=<filename>]
-                     [--settings=<filename>] [--batch_size=<num>]
+./MultitargetTracker <video_path> [--example=<0..4>] [--start_frame=<n>]
+                     [--end_frame=<n>] [--end_delay=<ms>] [--out=<file>]
+                     [--log_res=<csv>] [--cvat_res=<xml>] [--mot_res=<txt>]
+                     [--settings=<ini>] [--show_logs=<level>] [--gpu=<0|1>]
+                     [--async=<0|1>] [--batch_size=<n>] [--no_show=<0|1>]
+                     [--contrast_adjustment=<0|1>] [--heat_map=<0|1>]
+                     [--geo_bind=<ini>] [--write_n_frame=<n>]
 ```
+
+Examples (`--example`): `0` MouseTracking, `1` motion detector (background
+subtraction), `2` OpenCV DNN detector, `3` YOLO via TensorRT (requires
+`BUILD_ONNX_TENSORRT=ON`), `4` cars counting (requires
+`BUILD_CARS_COUNTING=ON`).
 
 Example:
 ```bash
 ./MultitargetTracker ../data/atrium.avi -e=1 -o=../data/atrium_motion.avi
 ```
+
+Outputs: `--log_res` writes a CSV log (`frame,type,x,y,w,h,confidence,track_id`),
+`--cvat_res` writes CVAT XML, `--mot_res` writes MOTChallenge
+(`frame,id,x,y,w,h,conf,-1,-1,-1`); `--write_n_frame` throttles the CSV log and
+`--show_logs` accepts `trace|debug|info|warning|error|critical|off`.
 
 Keyboard Controls:
 - `m`: Toggle play/pause
@@ -202,10 +241,34 @@ Keyboard Controls:
 ```cpp
 #include <mtracking/BaseTracker.h>
 
-std::unique_ptr<BaseTracker> m_tracker;
-TrackerSettings settings;
+const float fps = 30.f;
+mtracking::TrackerSettings settings;
 settings.SetDistance(tracking::DistJaccard);
-m_tracker = BaseTracker::CreateTracker(settings);
+std::unique_ptr<mtracking::BaseTracker> tracker =
+    mtracking::BaseTracker::CreateTracker(settings, fps);
+
+tracker->Update(regions, frameUMat, frameTime);   // regions_t, cv::UMat, time_point_t
+std::vector<mtracking::TrackingObject> tracks;
+tracker->GetTracks(tracks);
+```
+
+`GetTracks` returns lightweight snapshots: `TrackingObject::m_trace` shares its
+storage copy-on-write, so copying tracks does not copy trajectory history.
+
+### Python
+Build with `-DMTRACKER_PYTHON=ON` and use the `pymtracking` module
+(`pymtracking.pyi` ships the typed stubs); see [demo.py](demo.py):
+
+```python
+import pymtracking as mt
+
+settings = mt.TrackerSettings()
+settings.SetDistance(mt.MTracker.DistType.DistJaccard)
+tracker = mt.MTracker(settings, fps)
+
+tracker.Update(regions, frame)
+for track in tracker.GetTracks():
+    print(track.ID, track.GetBoundingRect())
 ```
 
 ### Third-party Dependencies

@@ -3,6 +3,10 @@
 #include <cmath>
 #include <mutex>
 #include <unordered_set>
+
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
 #include "VideoExample.h"
 
 #ifdef USE_GEOGRAPHICLIB
@@ -640,19 +644,18 @@ public:
         }
 #endif
 
-        // Draw tracks
+        // Draw tracks. The caller passes only the tracks that passed the
+        // robustness filter; the map must not depend on state cached by
+        // TrackingObject::IsRobust (roadmap M42).
         for (const auto& track : tracks)
         {
-            if (track.m_lastRobust)
-            {
-                cv::Point2d ground;
-                cv::Point center;
-                if (!Pix2Ground(track.m_rrect.center, ground) || !m_p2mParams.Ground2Pix(ground, center))
-                    continue;
-                //std::cout << "Convert: " << track.m_rrect.center << " -> " << ground << " -> " << center << std::endl;
-                if (center.x > 0 && center.x < map.cols && center.y > 0 && center.y < map.rows)
-                    cv::ellipse(map, center, cv::Size(5, 5), 0, 0, 360, cv::Scalar(255, 0, 255), cv::FILLED, 8);
-            }
+            cv::Point2d ground;
+            cv::Point center;
+            if (!Pix2Ground(track.m_rrect.center, ground) || !m_p2mParams.Ground2Pix(ground, center))
+                continue;
+            //std::cout << "Convert: " << track.m_rrect.center << " -> " << ground << " -> " << center << std::endl;
+            if (center.x > 0 && center.x < map.cols && center.y > 0 && center.y < map.rows)
+                cv::ellipse(map, center, cv::Size(5, 5), 0, 0, 360, cv::Scalar(255, 0, 255), cv::FILLED, 8);
         }
  
         return map;

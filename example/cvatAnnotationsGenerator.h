@@ -1,6 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <chrono>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <unordered_set>
 #include "defines.h"
 
@@ -108,7 +113,7 @@ public:
 					continue;
 				writedTracks.emplace(track.m_ID.m_val);
 
-				annFile << "  <track id=\"" << track.m_ID.m_val << "\" label=\"" << TypeConverter::Type2Str(track.m_type) << "\" source=\"manual\">\n";
+				annFile << "  <track id=\"" << track.m_ID.m_val << "\" label=\"" << XmlEscape(TypeConverter::Type2Str(track.m_type)) << "\" source=\"manual\">\n";
 				WritePoly(itStartFrame->first, track.m_rrect);
 
 				//std::cout << "track  " << track.m_ID.ID2Str() << ", type = " << track.m_type << ", rect = " << track.m_rrect.boundingRect() << std::endl;
@@ -170,12 +175,15 @@ private:
 		// convert to std::time_t in order to convert to std::tm (broken time)
 		auto timer = std::chrono::system_clock::to_time_t(now);
 
-		// convert to broken time
+		// The timestamp is written in UTC, which matches the explicit +00:00
+		// offset below. Formatting localtime with a hard-coded +00:00 shifted
+		// the time by the local zone offset (roadmap M34).
 #ifdef _WIN32
 		std::tm bt;
-		localtime_s(&bt, &timer);
+		gmtime_s(&bt, &timer);
 #else
-		std::tm bt = *std::localtime(&timer);
+		std::tm bt;
+		gmtime_r(&timer, &bt);
 #endif
 
 		std::ostringstream oss;
@@ -186,9 +194,40 @@ private:
 	}
 
 	///
+	/// \brief XmlEscape
+	/// Escapes a value that is written into an XML attribute or text node, so a
+	/// file name or a label containing &, <, >, quotes cannot break the
+	/// annotation file (roadmap M34).
+	///
+	static std::string XmlEscape(const std::string& value)
+	{
+		std::string res;
+		res.reserve(value.size());
+		for (const char c : value)
+		{
+			switch (c)
+			{
+			case '&': res += "&amp;"; break;
+			case '<': res += "&lt;"; break;
+			case '>': res += "&gt;"; break;
+			case '"': res += "&quot;"; break;
+			case '\'': res += "&apos;"; break;
+			default: res += c; break;
+			}
+		}
+		return res;
+	}
+
+	///
 	void WriteMeta(std::ofstream& annFile, const std::string& videoFileName, int framesCount, cv::Size frameSize)
 	{
 		std::string currTime = Time2Str(std::chrono::system_clock::now());
+
+		// A zero-length video used to produce stop_frame == -1, which CVAT
+		// rejects; clamp the frame range (roadmap M34).
+		const int normalizedFramesCount = std::max(0, framesCount);
+		const int lastFrame = std::max(0, normalizedFramesCount - 1);
+		const std::string escapedVideoFileName = XmlEscape(videoFileName);
 
 		annFile << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n";
 		annFile << "<annotations>\n";
@@ -196,8 +235,8 @@ private:
 		annFile << "  <meta>\n";
 		annFile << "    <task>\n";
 		annFile << "      <id>777</id>\n";
-		annFile << "      <name>" << videoFileName << "</name>\n";
-		annFile << "      <size>" << framesCount << "</size>\n";
+		annFile << "      <name>" << escapedVideoFileName << "</name>\n";
+		annFile << "      <size>" << normalizedFramesCount << "</size>\n";
 		annFile << "      <mode>interpolation</mode>\n";
 		annFile << "      <overlap>5</overlap>\n";
 		annFile << "      <bugtracker></bugtracker>\n";
@@ -205,13 +244,13 @@ private:
 		annFile << "      <updated>" << currTime << "</updated>\n";
 		annFile << "      <subset>default</subset>\n";
 		annFile << "      <start_frame>" << 0 << "</start_frame>\n";
-		annFile << "      <stop_frame>" << (framesCount - 1) << "</stop_frame>\n";
+		annFile << "      <stop_frame>" << lastFrame << "</stop_frame>\n";
 		annFile << "      <frame_filter></frame_filter>\n";
 		annFile << "      <segments>\n";
 		annFile << "        <segment>\n";
 		annFile << "          <id>777</id>\n";
 		annFile << "          <start>" << 0 << "</start>\n";
-		annFile << "          <stop>" << (framesCount - 1) << "</stop>\n";
+		annFile << "          <stop>" << lastFrame << "</stop>\n";
 		annFile << "          <url>http://127.0.0.1:8080/?id=777</url>\n";
 		annFile << "        </segment>\n";
 		annFile << "      </segments>\n";
@@ -240,7 +279,7 @@ private:
 		annFile << "      </original_size>\n";
 		annFile << "    </task>\n";
 		annFile << "    <dumped>" << currTime << "</dumped>\n";
-		annFile << "    <source>" << videoFileName << "</source>\n";
+		annFile << "    <source>" << escapedVideoFileName << "</source>\n";
 		annFile << "  </meta>\n";
 	}
 

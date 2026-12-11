@@ -1,4 +1,8 @@
 #include "CarsCounting.h"
+
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+
 #include <inih/INIReader.h>
 #include <limits>
 
@@ -30,6 +34,19 @@ cv::Point2f BottomCenter(const cv::RotatedRect& rrect)
     }
 
     return result;
+}
+
+///
+/// \brief IsRobustTrack
+/// Robustness thresholds of the cars-counting example, shared by the per-frame
+/// drawing and the geo map. The map used to read a value cached by
+/// TrackingObject::IsRobust in a mutable member (roadmap M42).
+///
+bool IsRobustTrack(const TrackingObject& track, float fps)
+{
+    return track.IsRobust(cvRound(fps / 4),          // Minimal trajectory size
+                          0.8f,                      // Minimal ratio raw_trajectory_points / trajectory_lenght
+                          cv::Size2f(0.1f, 8.0f));   // Min and max ratio: width / height
 }
 }
 
@@ -305,6 +322,8 @@ void CarsCounting::DrawData(cv::Mat frame, const std::vector<TrackingObject>& tr
     }
 #endif
 
+    std::vector<TrackingObject> mapTracks;
+
     for (const auto& track : tracks)
     {
         if (track.m_isStatic)
@@ -313,14 +332,15 @@ void CarsCounting::DrawData(cv::Mat frame, const std::vector<TrackingObject>& tr
         }
         else
         {
-            if (track.IsRobust(cvRound(m_fps / 4),          // Minimal trajectory size
-                               0.8f,                        // Minimal ratio raw_trajectory_points / trajectory_lenght
-                               cv::Size2f(0.1f, 8.0f))      // Min and max ratio: width / height
-                    )
+            if (IsRobustTrack(track, m_fps))
             {
                 DrawTrack(frame, track, true, framesCounter);
 
                 CheckLinesIntersection(track, static_cast<float>(frame.cols), static_cast<float>(frame.rows));
+
+                // Same filter as the drawing above; the map no longer depends
+                // on a cached robustness flag (roadmap M42).
+                mapTracks.push_back(track);
             }
         }
     }
@@ -328,7 +348,7 @@ void CarsCounting::DrawData(cv::Mat frame, const std::vector<TrackingObject>& tr
 
     if (!m_geoParams.Empty())
     {
-        cv::Mat geoMap = m_geoParams.DrawTracksOnMap(tracks);
+        cv::Mat geoMap = m_geoParams.DrawTracksOnMap(mapTracks);
 		if (!geoMap.empty())
 		{
 #ifndef SILENT_WORK
