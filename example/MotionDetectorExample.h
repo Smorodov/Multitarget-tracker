@@ -9,6 +9,8 @@
 #include <vector>
 #include <map>
 
+#include <opencv2/imgproc.hpp>
+
 #include "VideoExample.h"
 
 #ifdef USE_CLIP

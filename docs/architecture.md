@@ -221,8 +221,10 @@ classDiagram
         +bool m_outOfTheFrame
         +IsRobust()
         +GetTrajectory()
+        +GetTrajectoryf()
     }
     class Trace {
+        -shared_ptr~vector~TrajectoryPoint~~ m_points
         +push_back()
         +pop_front()
         +GetRawCount()
@@ -245,12 +247,22 @@ classDiagram
   статичности, внешний визуальный трекер.
 * **`Trace`/`TrajectoryPoint`** (`src/Tracker/trajectory.h`) — история
   предсказанных (и, для части точек, «сырых») позиций с временем кадра.
+  Точки хранятся за `std::shared_ptr` с семантикой copy-on-write: копирование
+  `Trace` (например, в `TrackingObject` из `GetTracks`) — это O(1), а первая
+  модификация клонирует данные, поэтому уже выданный снимок остаётся
+  неизменяемым (roadmap M3).
 * **`TrackingObject`** — публичный снимок трека: прямоугольник, скорость,
   траектория, тип, уверенность, статичность, «вышел за кадр», `speedMps`.
-  Метод `IsRobust()` — эвристика «показывать ли трек» (длина траектории,
-  доля реальных детекций, соотношение сторон).
+  Метод `IsRobust()` — чистая эвристика «показывать ли трек» (длина
+  траектории, доля реальных детекций, соотношение сторон); он ничего не
+  кэширует, поэтому его можно безопасно вызывать из разных потоков для
+  одного снимка (roadmap M42). `GetTrajectoryf()` возвращает траекторию с
+  субпиксельной точностью, `GetTrajectory()` — совместимое округлённое
+  представление (roadmap M43).
 * **`track_id_t`** — `TrackID<size_t>`: обёртка над числом с `ID2Str`,
-  `Str2ID`, `NextID`, `ID2Module`; специализация `std::hash`.
+  `Str2ID`, `NextID`, `ID2Module`; специализация `std::hash`. `Str2ID` не
+  бросает исключений (некорректная строка даёт id 0), `ID2Module(0)` возвращает
+  0 вместо деления на ноль (roadmap M31).
 
 ### 5.2 Перечисления
 
@@ -608,7 +620,7 @@ tracker_type, distance_type, kalman_type, filter_goal, lost_track_type,
 match_type, use_aceleration, delta_time, accel_noise, dist_thresh,
 local_cartesian_dist_thresh, min_area_radius_pix, min_area_radius_k,
 max_lost_time, max_trace_len, detect_abandoned, min_static_time,
-max_static_time, max_speed_for_static, bytetrack_*
+max_static_time, max_speed_for_static (m/s), bytetrack_*
 
 [postprocess]
 enable, variant, cls_engine, cls_names, cls_size, vsr_engine, vsr_k,
@@ -624,9 +636,9 @@ INI-файлы лежат в `data/` (`settings*.ini`), часть из них �
 
 `example/main.cpp` (OpenCV `CommandLineParser`):
 `<video> --example= --start_frame= --end_frame= --end_delay= --out=
---show_logs= --gpu= --async= --log_res= --cvat_res= --settings=
+--show_logs= --gpu= --async= --log_res= --cvat_res= --mot_res= --settings=
 --batch_size= --write_n_frame= --heat_map= --geo_bind=
---contrast_adjustment=`.
+--contrast_adjustment= --no_show=`.
 
 `async_detector/main.cpp` — сокращённый набор (`--out`, `--start_frame`,
 `--end_frame`, `--end_delay`, `--show_logs`, `--gpu`,

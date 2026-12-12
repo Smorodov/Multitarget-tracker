@@ -1,7 +1,8 @@
 #pragma once
-#include <vector>
 #include <array>
 #include <numeric>
+#include <set>
+#include <vector>
 
 #include "defines.h"
 #include "DetectorSettings.h"

@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include <vector>
 #include "defines.h"
 
@@ -66,6 +67,12 @@ struct TrajectoryPoint
 ///
 /// \brief The Trace class
 ///
+/// The points are stored behind a copy-on-write pointer: copying a Trace (for
+/// example into a TrackingObject returned by GetTracks) only shares the
+/// storage, and the first modification clones it. A TrackingObject is
+/// therefore a cheap, effectively immutable snapshot - GetTracks no longer
+/// copies the full history of every track on each call (roadmap M3).
+///
 class Trace
 {
 public:
@@ -76,11 +83,7 @@ public:
     ///
     Trace(Trace&&) = default;
 	///
-	Trace& operator=(const Trace& trace)
-	{
-		m_trace = trace.m_trace;
-		return *this;
-	}
+	Trace& operator=(const Trace&) = default;
 
     ///
     /// \brief operator []
@@ -89,7 +92,7 @@ public:
     ///
     const Point_t& operator[](size_t i) const
     {
-        return m_trace[i].m_prediction;
+        return PointsRef()[i].m_prediction;
     }
 
     ///
@@ -99,7 +102,7 @@ public:
     ///
     Point_t& operator[](size_t i)
     {
-        return m_trace[i].m_prediction;
+        return Mutable()[i].m_prediction;
     }
 
     ///
@@ -109,7 +112,7 @@ public:
     ///
     const TrajectoryPoint& at(size_t i) const
     {
-        return m_trace[i];
+        return PointsRef()[i];
     }
     ///
     /// \brief at
@@ -118,7 +121,7 @@ public:
     ///
     TrajectoryPoint& at(size_t i)
     {
-        return m_trace[i];
+        return Mutable()[i];
     }
 
     ///
@@ -127,7 +130,7 @@ public:
     ///
     size_t size() const
     {
-        return m_trace.size();
+        return m_points ? m_points->size() : 0;
     }
 
     ///
@@ -136,11 +139,11 @@ public:
     ///
     void push_back(const Point_t& prediction, time_point_t currTime)
     {
-        m_trace.emplace_back(prediction, currTime);
+        Mutable().emplace_back(prediction, currTime);
     }
     void push_back(const Point_t& prediction, const Point_t& raw, time_point_t currTime)
     {
-        m_trace.emplace_back(prediction, raw, currTime);
+        Mutable().emplace_back(prediction, raw, currTime);
     }
 
     ///
@@ -149,10 +152,11 @@ public:
     ///
     void pop_front(size_t count)
     {
-        if (count < size())
-            m_trace.erase(m_trace.begin(), m_trace.begin() + count);
+        Points& points = Mutable();
+        if (count < points.size())
+            points.erase(points.begin(), points.begin() + count);
         else
-            m_trace.clear();
+            points.clear();
     }
 
     ///
@@ -160,7 +164,7 @@ public:
     ///
     void pop_back()
     {
-        m_trace.pop_back();
+        Mutable().pop_back();
     }
 
     ///
@@ -170,15 +174,17 @@ public:
     ///
     size_t GetRawCount(size_t lastPeriod) const
     {
+        const size_t count = size();
         size_t res = 0;
 
         size_t i = 0;
-        if (lastPeriod < m_trace.size())
-            i = m_trace.size() - lastPeriod;
+        if (lastPeriod < count)
+            i = count - lastPeriod;
 
-        for (; i < m_trace.size(); ++i)
+        const Points& points = PointsRef();
+        for (; i < count; ++i)
         {
-            if (m_trace[i].m_hasRaw)
+            if (points[i].m_hasRaw)
                 ++res;
         }
 
@@ -192,11 +198,40 @@ public:
     ///
     void Reserve(size_t capacity)
     {
-        m_trace.reserve(capacity);
+        Mutable().reserve(capacity);
     }
 
 private:
-    std::vector<TrajectoryPoint> m_trace;
+    using Points = std::vector<TrajectoryPoint>;
+
+    ///
+    /// \brief Mutable
+    /// Storage access that preserves the immutability of already handed out
+    /// snapshots: when the points are shared, they are cloned first.
+    ///
+    Points& Mutable()
+    {
+        if (!m_points || m_points.use_count() != 1)
+        {
+            if (m_points)
+                m_points = std::make_shared<Points>(*m_points);
+            else
+                m_points = std::make_shared<Points>();
+        }
+        return *m_points;
+    }
+
+    ///
+    /// \brief PointsRef
+    /// Read-only storage access; an empty trace is represented by a null pointer.
+    ///
+    const Points& PointsRef() const
+    {
+        static const Points emptyPoints;
+        return m_points ? *m_points : emptyPoints;
+    }
+
+    std::shared_ptr<Points> m_points;
 };
 
 ///
@@ -204,7 +239,7 @@ private:
 ///
 struct TrackingObject
 {
-	Trace m_trace;                     // Trajectory
+	Trace m_trace;                     // Trajectory (copy-on-write snapshot, cheap to copy)
 	track_id_t m_ID;                   // Objects ID
 	cv::RotatedRect m_rrect;           // Coordinates
 	cv::Vec<track_t, 2> m_velocity;    // displacement per filter step (dt units), not pixels/sec
@@ -214,7 +249,6 @@ struct TrackingObject
 	bool m_isStatic = false;           // Object is abandoned
 	int m_staticTime = 0;              // Object is abandoned, seconds
 	bool m_outOfTheFrame = false;      // Is object out of the frame
-	mutable bool m_lastRobust = false; // saved latest robust value
 
 	///
     TrackingObject(const cv::RotatedRect& rrect, track_id_t ID, const Trace& trace,
@@ -246,7 +280,6 @@ struct TrackingObject
 		m_isStatic = track.m_isStatic;
 		m_staticTime = track.m_staticTime;
 		m_outOfTheFrame = track.m_outOfTheFrame;
-		m_lastRobust = track.m_lastRobust;
 
 		return *this;
 	}
@@ -255,6 +288,9 @@ struct TrackingObject
 
     ///
     /// \brief IsRobust
+    /// Pure query: it only reads the snapshot. The old version cached the
+    /// result in a `mutable` member, so a const method mutated shared state and
+    /// concurrent calls on the same TrackingObject were a data race (roadmap M42).
     /// \param minTraceSize
     /// \param minRawRatio
     /// \param sizeRatio
@@ -264,43 +300,58 @@ struct TrackingObject
 	{
 		const size_t traceSize = m_trace.size();
 		const int minSize = std::max(0, minTraceSize);
-		m_lastRobust = traceSize > static_cast<size_t>(minSize);
+		bool robust = traceSize > static_cast<size_t>(minSize);
 		if (lastDetectsCount)
 		{
-			size_t raws = m_trace.GetRawCount(lastDetectsCount);
-			m_lastRobust = (raws > 0);
+			const size_t raws = m_trace.GetRawCount(lastDetectsCount);
+			robust = (raws > 0);
 		}
 		// An empty trajectory has no raw points: guard the size()-1 underflow
 		// and the 0/0 division that used to produce NaN (roadmap M9).
-		m_lastRobust &= (traceSize > 0) &&
+		robust = robust && (traceSize > 0) &&
 			(m_trace.GetRawCount(traceSize - 1) / static_cast<float>(traceSize) > minRawRatio);
 		if (sizeRatio.width + sizeRatio.height > 0)
 		{
 			// The default-constructed TrackingObject has no rect; avoid 0/0.
 			if (m_rrect.size.height > 0.f)
 			{
-				float sr = m_rrect.size.width / m_rrect.size.height;
+				const float sr = m_rrect.size.width / m_rrect.size.height;
 				if (sizeRatio.width > 0)
-					m_lastRobust &= (sr > sizeRatio.width);
+					robust = robust && (sr > sizeRatio.width);
 
 				if (sizeRatio.height > 0)
-					m_lastRobust &= (sr < sizeRatio.height);
+					robust = robust && (sr < sizeRatio.height);
 			}
 			else
 			{
-				m_lastRobust = false;
+				robust = false;
 			}
 		}
 		if (m_outOfTheFrame)
-			m_lastRobust = false;
+			robust = false;
 
-        //std::cout << "lastRobust = " << m_lastRobust << ", outOfTheFrame = " << m_outOfTheFrame << ", raw count = " << m_trace.GetRawCount(m_trace.size() - 1) << ", trace = " << m_trace.size() << std::endl;
-
-		return m_lastRobust;
+		return robust;
 	}
 
     ///
+    /// \brief GetTrajectoryf
+    /// Trajectory points with full subpixel precision (roadmap M43).
+    /// \return
+    ///
+    std::vector<Point_t> GetTrajectoryf() const
+    {
+        std::vector<Point_t> trajectory(m_trace.size());
+        for (size_t i = 0; i < m_trace.size(); ++i)
+        {
+            trajectory[i] = m_trace.at(i).m_prediction;
+        }
+        return trajectory;
+    }
+
+    ///
     /// \brief GetTrajectory
+    /// Backward-compatible rounded trajectory; use GetTrajectoryf() when the
+    /// subpixel coordinates matter (roadmap M43).
     /// \return
     ///
     std::vector<cv::Point> GetTrajectory() const
@@ -308,7 +359,8 @@ struct TrackingObject
         std::vector<cv::Point> trajectory(m_trace.size());
         for (size_t i = 0; i < m_trace.size(); ++i)
         {
-            trajectory[i] = m_trace.at(i).m_prediction;
+            const Point_t& pt = m_trace.at(i).m_prediction;
+            trajectory[i] = cv::Point(cvRound(pt.x), cvRound(pt.y));
         }
         return trajectory;
     }

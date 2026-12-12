@@ -1,6 +1,10 @@
 #include <iomanip>
 
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+
 #include "VideoExample.h"
+#include "util/Draw.h"
 #include "util/Logger.h"
 #include "util/Palette.h"
 
@@ -568,87 +572,10 @@ void VideoExample::DrawTrack(cv::Mat frame,
                              int framesCounter,
                              const std::string& userLabel)
 {
-    cv::Scalar color = track.m_isStatic ? cv::Scalar(255, 0, 255) : cv::Scalar(0, 255, 0);
-    cv::Rect brect = track.m_rrect.boundingRect();
+    mtutil::DrawTrackBox(frame, track);
 
-#if 0
-    cv::Point2f rectPoints[4];
-    track.m_rrect.points(rectPoints);
-    //std::cout << "track: rrect [" << track.m_rrect.size << " from " << track.m_rrect.center << ", " << track.m_rrect.angle << "]" << std::endl;
-    for (int i = 0; i < 4; ++i)
-    {
-        cv::line(frame, rectPoints[i], rectPoints[(i+1) % 4], color);
-    }
-#else
-    cv::rectangle(frame, brect, color);
-#endif
-
-#if 0
-#if 0
-	track_t minAreaRadiusPix = frame.rows / 20.f;
-#else
-	track_t minAreaRadiusPix = -1.f;
-#endif
-	track_t minAreaRadiusK = 0.5f;
-	cv::Size_<track_t> minRadius(minAreaRadiusPix, minAreaRadiusPix);
-	if (minAreaRadiusPix < 0)
-	{
-		minRadius.width = minAreaRadiusK * track.m_rrect.size.width;
-		minRadius.height = minAreaRadiusK * track.m_rrect.size.height;
-	}
-
-	Point_t d(3.f * track.m_velocity[0], 3.f * track.m_velocity[1]);
-	cv::Size2f els(std::max(minRadius.width, fabs(d.x)), std::max(minRadius.height, fabs(d.y)));
-	Point_t p1 = track.m_rrect.center;
-	Point_t p2(p1.x + d.x, p1.y + d.y);
-	float angle = 0;
-	Point_t nc = p1;
-	Point_t p2_(p2.x - p1.x, p2.y - p1.y);
-	if (fabs(p2_.x - p2_.y) > 5) // pix
-	{
-		if (fabs(p2_.x) > 0.0001f)
-		{
-			track_t l = std::min(els.width, els.height) / 3;
-
-			track_t p2_l = sqrt(sqr(p2_.x) + sqr(p2_.y));
-			nc.x = l * p2_.x / p2_l + p1.x;
-			nc.y = l * p2_.y / p2_l + p1.y;
-
-			angle = atan(p2_.y / p2_.x);
-		}
-		else
-		{
-			nc.y += d.y / 3;
-			angle = CV_PI / 2.f;
-		}
-	}
-
-	cv::RotatedRect rr(nc, els, 180.f * angle / CV_PI);
-    cv::ellipse(frame, rr, cv::Scalar(100, 0, 100), 1);
-#endif
     if (drawTrajectory)
-    {
-        cv::Scalar cl = m_colors[track.m_ID.ID2Module(m_colors.size())];
-
-        for (size_t j = 0; j < track.m_trace.size() - 1; ++j)
-        {
-            const TrajectoryPoint& pt1 = track.m_trace.at(j);
-            const TrajectoryPoint& pt2 = track.m_trace.at(j + 1);
-#if (CV_VERSION_MAJOR >= 4)
-            cv::line(frame, pt1.m_prediction, pt2.m_prediction, cl, 1, cv::LINE_AA);
-#else
-            cv::line(frame, pt1.m_prediction, pt2.m_prediction, cl, 1, CV_AA);
-#endif
-            if (!pt2.m_hasRaw)
-            {
-#if (CV_VERSION_MAJOR >= 4)
-                cv::circle(frame, pt2.m_prediction, 4, cl, 1, cv::LINE_AA);
-#else
-                cv::circle(frame, pt2.m_prediction, 4, cl, 1, CV_AA);
-#endif
-            }
-        }
-    }
+        mtutil::DrawTrackTrace(frame, track, m_colors, false);
 
     std::stringstream label;
     label << track.m_ID.ID2Str();
@@ -658,59 +585,12 @@ void VideoExample::DrawTrack(cv::Mat frame,
         label << (track.m_type != bad_type ? " | " : ": ") << userLabel;
     if (track.m_confidence > 0)
         label << ", " << std::fixed << std::setw(2) << std::setprecision(2) << track.m_confidence;
-#if 0
-    track_t mean = 0;
-    track_t stddev = 0;
-	TrackingObject::LSParams lsParams;
-	if (track.LeastSquares2(10, mean, stddev, lsParams))
-	{
-		std::cout << "LSParams: " << lsParams << std::endl;
-		cv::Scalar cl(255, 0, 255);
-		label += ", [" + std::to_string(cvRound(mean)) + ", " + std::to_string(cvRound(stddev)) + "]";
-		for (size_t j = 0; j < track.m_trace.size() - 1; ++j)
-		{
-			track_t t1 = j;
-			track_t t2 = j + 1;
-			cv::Point pt1(lsParams.m_ax * sqr(t1) + lsParams.m_v0x * t1 + lsParams.m_x0, lsParams.m_ay * sqr(t1) + lsParams.m_v0y * t1 + lsParams.m_y0);
-			cv::Point pt2(lsParams.m_ax * sqr(t2) + lsParams.m_v0x * t2 + lsParams.m_x0, lsParams.m_ay * sqr(t2) + lsParams.m_v0y * t2 + lsParams.m_y0);
-			//std::cout << pt1 << " - " << pt2 << std::endl;
-#if (CV_VERSION_MAJOR >= 4)
-			cv::line(frame, pt1, pt2, cl, 1, cv::LINE_AA);
-#else
-			cv::line(frame, pt1, pt2, cl, 1, CV_AA);
-#endif
-		}
-	}
-    label += ", " + std::to_string(cvRound(sqrt(sqr(track.m_velocity[0]) + sqr(track.m_velocity[1]))));
-#endif
-    int baseLine = 0;
-    double fontScale = (frame.cols < 1920) ? 0.5 : 0.7;
-    cv::Size labelSize = cv::getTextSize(label.str(), cv::FONT_HERSHEY_TRIPLEX, fontScale, 1, &baseLine);
-    if (brect.x < 0)
-    {
-        brect.width = std::min(brect.width, frame.cols - 1);
-        brect.x = 0;
-    }
-    else if (brect.x + brect.width >= frame.cols)
-    {
-        brect.x = std::max(0, frame.cols - brect.width - 1);
-        brect.width = std::min(brect.width, frame.cols - 1);
-    }
-    if (brect.y - labelSize.height < 0)
-    {
-        brect.height = std::min(brect.height, frame.rows - 1);
-        brect.y = labelSize.height;
-    }
-    else if (brect.y + brect.height >= frame.rows)
-    {
-        brect.y = std::max(0, frame.rows - brect.height - 1);
-        brect.height = std::min(brect.height, frame.rows - 1);
-    }
-    DrawFilledRect(frame, cv::Rect(cv::Point(brect.x, brect.y - labelSize.height), cv::Size(labelSize.width, labelSize.height + baseLine)), cv::Scalar(200, 200, 200), 150);
-    cv::putText(frame, label.str(), brect.tl(), cv::FONT_HERSHEY_TRIPLEX, fontScale, cv::Scalar(0, 0, 0));
 
-	m_resultsLog.AddTrack(framesCounter, track.m_ID, brect, track.m_type, track.m_confidence);
-	m_resultsLog.AddRobustTrack(track.m_ID);
+    const double fontScale = (frame.cols < 1920) ? 0.5 : 0.7;
+    const cv::Rect brect = mtutil::DrawTrackLabel(frame, track, label.str(), fontScale, cv::FONT_HERSHEY_TRIPLEX);
+
+    m_resultsLog.AddTrack(framesCounter, track.m_ID, brect, track.m_type, track.m_confidence);
+    m_resultsLog.AddRobustTrack(track.m_ID);
 }
 
 ///

@@ -19,9 +19,11 @@ typedef SSIZE_T ssize_t;
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../mtracking/defines.h"
+#include <opencv2/highgui.hpp>
 #include "../Tracker/BaseTracker.h"
 #include "../Detector/BaseDetector.h"
 #include "../Detector/MotionDetector.h"
@@ -323,6 +325,18 @@ PYBIND11_MODULE(pymtracking, m)
                  "Return True if the track is confirmed (enough raw detections and a plausible size ratio).")
             .def("GetTrajectory", &TrackingObject::GetTrajectory,
                  "Return the trajectory as a list of (x, y) integer points, oldest first.")
+            .def("GetTrajectoryf", [](const TrackingObject& object)
+                 {
+                     // Only cv::Point has a type caster; return plain float
+                     // tuples so the subpixel coordinates survive the boundary.
+                     std::vector<std::pair<float, float>> points;
+                     const std::vector<Point_t> trajectory = object.GetTrajectoryf();
+                     points.reserve(trajectory.size());
+                     for (const Point_t& pt : trajectory)
+                         points.emplace_back(pt.x, pt.y);
+                     return points;
+                 },
+                 "Return the trajectory as a list of (x, y) float points with subpixel precision, oldest first.")
             .def("GetBoundingRect", &TrackingObject::GetBoundingRect,
                  "Return the axis-aligned bounding rectangle of the object.")
             .def_property_readonly("ID", [](const TrackingObject& object) { return object.m_ID.m_val; },

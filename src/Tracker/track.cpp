@@ -56,8 +56,10 @@ CTrack::CTrack(const CRegion& region,
 		break;
 	};
 
-    Point_t pt(m_predictionPoint.x, m_predictionPoint.y + region.m_brect.height / 2);
-    m_trace.push_back(pt, pt, currTime);
+    // The trajectory stores object centers (as every later Update() does); the
+    // old `+ height/2` shifted the very first point of a non-ReID track to the
+    // bottom edge and introduced a kink in the drawn trajectory (roadmap M27).
+    m_trace.push_back(m_predictionPoint, m_predictionPoint, currTime);
     AddMetricPoint(region, currTime);
     ResetLostTime(currTime);
 }
@@ -205,7 +207,7 @@ track_t CTrack::CalcMahalanobisDist(const cv::RotatedRect& rrect) const
     if (measCount < 2 || predictedMeas.cols != 1)
         return 0;
 
-    cv::Mat measure(measCount, 1, Mat_t(1));
+    cv::Mat measure(measCount, 1, CV_32FC1);
     measure.at<track_t>(0) = rrect.center.x;
     measure.at<track_t>(1) = rrect.center.y;
     if (measCount > 3)

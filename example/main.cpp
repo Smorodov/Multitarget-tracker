@@ -9,19 +9,15 @@
 #include <opencv2/opencv.hpp>
 #include <opencv2/core/ocl.hpp>
 
+#include "util/CommandLine.h"
+
 ///----------------------------------------------------------------------
 int main(int argc, char** argv)
 {
-    const char* keys =
-    {
-        "{ @1                  |../data/atrium.avi  | movie file | }"
+    // Capture/playback keys are shared with async_detector (roadmap M45);
+    // only the example-specific ones are added here.
+    const std::string keys = std::string(mtutil::CommonCaptureKeys()) +
         "{ e  example          |1                   | number of example 0 - MouseTracking, 1 - MotionDetector, 2 - opencv_dnn detector, 3 - YOLO TensorRT Detector, 4 - Cars counting | }"
-        "{ sf start_frame      |0                   | Start a video from this position | }"
-        "{ ef end_frame        |0                   | Play a video to this position (if 0 then played to the end of file) | }"
-        "{ ed end_delay        |0                   | Delay in milliseconds after video ending | }"
-        "{ o  out              |                    | Name of result video file | }"
-        "{ show_logs           |info                | Show Trackers logs: trace, debug, info, warning, error, critical, off | }"
-        "{ g gpu               |0                   | Use OpenCL acceleration | }"
         "{ a async             |1                   | Use 2 theads for processing pipeline | }"
         "{ r log_res           |                    | Path to the csv file with tracking result | }"
         "{ cvat_res            |                    | Path to the xml file in cvat format with tracking result | }"
@@ -31,9 +27,7 @@ int main(int argc, char** argv)
         "{ bs batch_size       |1                   | Batch size - frames count for processing | }"
         "{ wf write_n_frame    |1                   | Write logs on each N frame: 1 for writing each frame | }"
         "{ hm heat_map         |0                   | For CarsCounting: Draw heat map | }"
-        "{ geo_bind            |geo_bind.ini        | For CarsCounting: ini file with geographical binding | }"
-        "{ contrast_adjustment |0                   | Use contrast adjustment for frames before detection | }"
-    };
+        "{ geo_bind            |geo_bind.ini        | For CarsCounting: ini file with geographical binding | }";
 
     cv::CommandLineParser parser(argc, argv, keys);
 

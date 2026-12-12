@@ -3,7 +3,7 @@
 #include <map>
 #include <unordered_set>
 
-#include <opencv2/opencv.hpp>
+#include <opencv2/core.hpp>
 
 #include "object_types.h"
 
@@ -22,14 +22,16 @@ public:
 	///
 	~ResultsLog()
 	{
-		WriteAll(true);
+		WriteAll();
 	}
 
 	///
 	bool Open()
 	{
 		m_resCSV.close();
-		if (m_fileName.size() > 5)
+		// The old `size() > 5` heuristic silently dropped short file names
+		// such as "a.csv" (roadmap M35); only an empty name means "disabled".
+		if (!m_fileName.empty())
 		{
 			m_resCSV.open(m_fileName);
 			return m_resCSV.is_open();
@@ -67,7 +69,7 @@ public:
     ///
     void Flush()
     {
-        WriteAll(true);
+        WriteAll();
         m_frames.clear();
     }
 
@@ -102,65 +104,37 @@ private:
     int m_writeEachNFrame = 1;
 
 	///
-	void WriteAll(bool byFrames)
+	/// \brief WriteAll
+	/// Writes the buffered detections as
+	/// `frame,type,x,y,w,h,confidence,track_id`, one line per robust track.
+	/// The track id is appended as the last column so existing readers of the
+	/// first seven columns keep working (roadmap M35).
+	///
+	void WriteAll()
 	{
-		if (byFrames)
+		if (!m_resCSV.is_open())
+			return;
+
+		const char delim = ',';
+		for (const auto& frame : m_frames)
 		{
-#if 1
-			char delim = ',';
-			for (const auto& frame : m_frames)
+			if (frame.first % m_writeEachNFrame != 0)
+				continue;
+
+			for (const auto& detect : frame.second.m_detects)
 			{
-                if (frame.first % m_writeEachNFrame == 0)
-                {
-                    for (const auto& detect : frame.second.m_detects)
-                    {
-                        if (m_robustIDs.find(detect.m_trackID) != std::end(m_robustIDs))
-                        {
-                            m_resCSV << frame.first << delim << TypeConverter::Type2Str(detect.m_type) << delim << detect.m_rect.x << delim << detect.m_rect.y << delim <<
-                                detect.m_rect.width << delim << detect.m_rect.height << delim <<
-                                detect.m_conf << delim << std::endl;
-                        }
-                    }
-                }
-            }
-#else
-			char delim = '	';
-			for (const auto& frame : m_frames)
-			{
-				for (const auto& detect : frame.second.m_detects)
-				{
-					if (m_robustIDs.find(detect.m_trackID) != std::end(m_robustIDs))
-					{
-						m_resCSV << frame.first << delim << TypeConverter::Type2Str(detect.m_type) << delim << detect.m_rect.x << delim << detect.m_rect.y << delim <<
-							(detect.m_rect.x + detect.m_rect.width) << delim << (detect.m_rect.y + detect.m_rect.height) << delim <<
-							detect.m_conf << delim << detect.m_trackID << std::endl;
-					}
-				}
+				if (m_robustIDs.find(detect.m_trackID) == std::end(m_robustIDs))
+					continue;
+
+				m_resCSV << frame.first << delim
+					<< TypeConverter::Type2Str(detect.m_type) << delim
+					<< detect.m_rect.x << delim
+					<< detect.m_rect.y << delim
+					<< detect.m_rect.width << delim
+					<< detect.m_rect.height << delim
+					<< detect.m_conf << delim
+					<< detect.m_trackID.ID2Str() << std::endl;
 			}
-#endif
-		}
-		else
-		{
-			char delim = ',';
-			for (auto id : m_robustIDs)
-            {
-                for (const auto& frame : m_frames)
-                {
-                    if (frame.first % m_writeEachNFrame == 0)
-                    {
-                        for (const auto& detect : frame.second.m_detects)
-                        {
-                            if (detect.m_trackID == id)
-                            {
-                                m_resCSV << frame.first << delim << id.ID2Str() << delim << detect.m_rect.x << delim << detect.m_rect.y << delim <<
-                                    detect.m_rect.width << delim << detect.m_rect.height << delim <<
-                                    detect.m_conf << ",-1,-1,-1," << std::endl;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
 		}
 	}
 };

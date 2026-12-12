@@ -8,6 +8,8 @@
 #include <condition_variable>
 #include <atomic>
 
+#include <opencv2/videoio.hpp>
+
 #include "BaseDetector.h"
 #include "BaseTracker.h"
 #include "FileLogger.h"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <set>
 #include "mtracking/defines.h"
 
 namespace mtracking

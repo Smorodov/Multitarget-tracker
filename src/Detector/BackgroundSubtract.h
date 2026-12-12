@@ -1,5 +1,7 @@
 #pragma once
 
+#include <opencv2/video/background_segm.hpp>
+
 #include "mtracking/defines.h"
 #include "vibe_src/vibe.hpp"
 

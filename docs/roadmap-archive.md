@@ -1,7 +1,7 @@
 # Roadmap: архив исправленных пунктов
 
 > Этот файл — архив карточек пунктов, исправленных в рабочем дереве в
-> ноябре 2026 г. (батч стабильности a8fdcb5 от 2026-11-11 и последующие
+> ноябре–декабре 2026 г. (батч стабильности a8fdcb5 от 2026-11-11 и последующие
 > точечные фиксы). Полная история — в git-истории; актуальный список
 > открытой работы — в `docs/roadmap.md`.
 
@@ -2581,5 +2581,274 @@ NCHW изображение тензора (rank 4, batch 1, 1 или 3 кана
 **Проверка (2026-11-27, MSVC 17.14, конфигурация `build/`):**
 `mtracking`, `mdetection`, `yolo_rt_lib`, `MultitargetTracker`, `AsyncDetector`,
 `pymtracking` собираются в `Release` без ошибок.
+
+---
+
+## P2/P3 — закрыто 2026-12-11
+
+### M3. `GetTracks` копировал все траектории
+
+**Где:** `src/Tracker/trajectory.h` (`Trace`), `src/Tracker/track.cpp`
+(`ConstructObject`), `src/Tracker/BaseTracker.cpp` (`GetTracks`).
+
+**Симптом:** на каждый вызов `GetTracks` для каждого трека создавался
+`TrackingObject`, копирующий весь `std::vector<TrajectoryPoint>` (до
+`max_trace_len` секунд истории). При 20–50 треках это десятки тысяч копий
+точек на кадр; CVAT/MOT-писатели копируют `TrackingObject` ещё раз.
+
+**Исправление:** точки `Trace` хранятся в
+`std::shared_ptr<std::vector<TrajectoryPoint>>`. Копирование `Trace` — O(1)
+(атомарный инкремент счётчика), любая модификация идёт через `Mutable()`,
+который клонирует буфер, если им владеет больше одного объекта. Публичный тип
+`TrackingObject::m_trace` не менялся (в отличие от предложенного в карточке
+`shared_ptr<const Trace>`), поэтому примеры, Python-биндинги и внешний код
+компилируются без правок, а выданный снимок остаётся неизменяемым при
+последующих `Update`.
+
+**Проверка:** снимок из 4 кадров после 6 дополнительных `Update` сохранил
+размер и точки; живой трек продолжил расти; `push_back` в копию `Trace` не
+изменил снимок. Прогон `-e=1` на `data/atrium.avi` — траектории и метрики
+не изменились.
+
+---
+
+### M27. Первая точка траектории смещалась на `height/2`
+
+**Где:** `src/Tracker/track.cpp` — конструктор №1 (без ReID-эмбеддинга)
+против конструктора №2 и `Update`.
+
+**Симптом:** первый конструктор писал в траекторию точку
+`(x, y + height/2)` (низ объекта), а все последующие `Update` — центр. У
+треков без ReID нарисованная траектория начиналась изломом, а окно
+`CheckStatic` для первой точки отсчитывалось от низа объекта.
+
+**Исправление:** конструктор №1 пишет центр (`m_predictionPoint`), как
+конструктор №2 и `Update`.
+
+**Проверка:** первый трек для `Rect(100,100,50,80)` имеет первую точку
+`(125,140)` и в C++, и в Python (`GetTrajectory()[0]`).
+
+---
+
+### M31. `TrackID`: деление на 0 и исключение из `Str2ID`
+
+**Где:** `src/mtracking/defines.h` (`TrackID`).
+
+**Симптом:** `ID2Module(module)` выполнял `m_val % module`; при пустой палитре
+`m_colors[track.m_ID.ID2Module(m_colors.size())]` (example/async_detector) это
+деление на ноль. `Str2ID` вызывал `std::stoi` и бросал
+`std::invalid_argument`/`std::out_of_range` на некорректной строке id.
+
+**Исправление:** `ID2Module(0)` возвращает 0; `Str2ID` разбирает строку через
+`std::from_chars`, требует полного разбора и при ошибке возвращает
+`TrackID()` (id 0) без исключения.
+
+**Проверка:** `"123"` → 123, `"12x"`/`""`/переполнение → 0, `ID2Module(0)` → 0,
+`ID2Module(4)` для id 7 → 3.
+
+---
+
+### M34. CVAT: часовой пояс, экранирование XML, пустой диапазон кадров
+
+**Где:** `example/cvatAnnotationsGenerator.h`.
+
+**Симптом:** время форматировалось по `localtime`, но с жёстким `+00:00` —
+для любого не-UTC пояса `created`/`updated` были неверны; имя файла и метка
+типа писались в XML без экранирования (`&`, `<`, кавычки ломали файл);
+при `framesCount == 0` получался `stop_frame = -1`.
+
+**Исправление:** время форматируется в UTC (`gmtime_s`/`gmtime_r`) с
+согласованным `+00:00`; добавлен `XmlEscape` для `<name>`, `<source>` и
+атрибута `label`; `framesCount` клэмпится к `>= 0`, `stop_frame`/`<stop>` —
+к `max(0, frames - 1)`.
+
+**Проверка:** `framesCount = 0` → `<stop_frame>0</stop_frame>`; 5 кадров →
+`<stop_frame>4</stop_frame>`; `video&<name>"'` экранируется в
+`&amp;`/`&lt;`/`&quot;`; прогон на `atrium.avi` дал
+`created=2026-12-11 04:02:04.464+00:00` при локальном времени MSK 07:02.
+
+---
+
+### M35. `ResultsLog`: короткие имена файлов и отсутствие ID трека в CSV
+
+**Где:** `example/FileLogger.h`.
+
+**Симптом:** `Open()` требовал имя длиннее 5 символов, поэтому `a.csv`
+молча не логировался; CSV-ветка по умолчанию не содержала ID трека; вторая
+ветка `WriteAll(false)` с другим форматом была недостижима (мёртвый код).
+
+**Исправление:** пустое имя = логирование выключено; единый формат
+`frame,type,x,y,w,h,confidence,track_id` (id добавлен последним столбцом,
+первые семь совместимы с прежними читателями); мёртвая ветка удалена,
+`WriteAll()` без параметра.
+
+**Проверка:** `ResultsLog("a.csv", 1)` открывается и пишет 8 столбцов,
+последний — `42`; прогон `atrium.avi` с `--log_res=build/a.csv` — 8 столбцов
+в каждой строке.
+
+---
+
+### M37. README не соответствовал коду
+
+**Где:** `README.md`.
+
+**Симптом:** пример include ссылался на несуществующий
+`mtracking/Ctracker.h` (исправлено ранее), детекторы `Motion_SuBSENSE`/
+`Motion_LOBSTER` и `tracking::Yolo_TensorRT` в коде отсутствуют, сборка
+описана как `cmake . ..`, CLI перечислял несуществующий `--res` и не упоминал
+`--mot_res`/`--no_show`/`--write_n_frame`, примеры `0..7` вместо `0..4`,
+`CreateTracker` вызывался без `fps`, не было ссылок на `docs/` и примера Python.
+
+**Исправление:** актуальные список детекторов (`ONNX_TENSORRT`, contrib-bgfg
+только при `USE_OCV_BGFG=ON`), список поддерживаемых DNN `net_type` и поведение
+при несовпадении выходов, команда сборки и список CMake-опций, полный
+список CLI из `example/main.cpp`,
+`mtracking::BaseTracker::CreateTracker(settings, fps)`, раздел Python по
+`demo.py`, ссылки на `docs/*`.
+
+**Проверка:** сверено с `example/main.cpp` (ключи `CommandLineParser`) и
+`tracking::Detectors`/`LostTrackType` в `src/mtracking/defines.h`.
+
+---
+
+### M38. `data/settings.ini`: опечатка и устаревшие значения
+
+**Где:** `data/settings.ini`; та же опечатка в
+`data/settings_alisa_ty4.ini`, `data/settings_lpr_yolo4.ini`.
+
+**Симптом:** ключ `inference_precison` не читался — парсер использует
+`inference_precision` (`TrackerSettings.cpp`), поэтому точность молча
+оставалась по умолчанию; список `lost_track_type` описывал удалённые
+`TrackMIL`/`TrackMedianFlow`/... со сдвинутыми номерами; отсутствовали
+`FilterRRect = 2` и `KalmanAugmentedUnscented = 2`; `max_speed_for_static`
+описан как «speed in pixels», хотя сравнение идёт с метрической скоростью в м/с.
+
+**Исправление:** ключ переименован в трёх ini-файлах; комментарии
+`lost_track_type`, `filter_goal`, `kalman_type` приведены к enum; единицы
+`max_speed_for_static` задокументированы как м/с; исправлена опечатка
+«pixelsa».
+
+**Проверка:** `-e=1 --settings=data/settings.ini` парсится без ошибок;
+`ParseTrackerSettings` читает `inference_precision`.
+
+---
+
+### M41. `defines.h` тянул весь OpenCV и макросы
+
+**Где:** `src/mtracking/defines.h`.
+
+**Симптом:** `<opencv2/opencv.hpp>` подключал video/dnn/features2d/... в
+каждый TU, который включал `defines.h`; глобальные макросы `El_t`/`Mat_t`
+(`Mat_t` — функция-макрос) засоряли пространство имён; `<chrono>` не был
+включён напрямую, хотя используется `time_point_t`.
+
+**Исправление:** подключены только `core`, `imgproc`, `imgcodecs` и нужные
+стандартные заголовки (`<chrono>`, `<charconv>`, `<cmath>`, `<cstdio>`,
+`<cassert>`, `<algorithm>`, `<iostream>`, `<system_error>`); макросы удалены,
+использования в `Kalman.cpp`/`track.cpp` заменены на `CV_32F`/`CV_32FC1`.
+Явные include добавлены там, где они раньше были транзитивными:
+`Detector/BaseDetector.h` и `Tracker/TrackerSettings.h` (`<set>`),
+`Detector/BackgroundSubtract.h` (`video/background_segm.hpp`),
+`python_bind/mtracker.cpp` (`highgui.hpp`), `example/*` и
+`async_detector/AsyncDetector.cpp` (`highgui`/`imgproc`/`videoio`),
+`example/FileLogger.h` (`core.hpp`).
+
+**Проверка:** `mtracking`, `mdetection`, `yolo_rt_lib`, `MultitargetTracker`,
+`AsyncDetector`, `mot_eval`, `pymtracking` собираются в `Release`; прогон
+`-e=1` на `data/atrium.avi`; Python smoke (`MTracker` + `GetTracks`).
+
+---
+
+### M42. `TrackingObject::IsRobust` мутировал `mutable`-поле
+
+**Где:** `src/Tracker/trajectory.h`, `example/CarsCounting.{h,cpp}`.
+
+**Симптом:** `IsRobust` — `const`-метод, кэшировавший результат в
+`mutable bool m_lastRobust`. Два потока, проверяющие один и тот же снимок
+(например, отрисовка и запись в лог), писали в общую память; кроме того,
+`CarsCounting::DrawTracksOnMap` читал это поле, поэтому карта зависела от
+того, вызывал ли кто-то `IsRobust` для этого объекта раньше.
+
+**Исправление:** поле `m_lastRobust` удалено, `IsRobust` возвращает локальный
+`bool` и ничего не меняет. `CarsCounting` вычисляет фильтр явно
+(`IsRobustTrack`) и передаёт в `DrawTracksOnMap` уже отфильтрованный список.
+
+**Проверка:** два вызова `IsRobust` с одинаковыми аргументами на одном
+`const`-объекте дают одинаковый результат (harness); сборка `Release`;
+прогон `-e=1`.
+
+---
+
+### M43. `GetTrajectory` терял субпиксельную точность
+
+**Где:** `src/Tracker/trajectory.h`, `src/python_bind/mtracker.cpp` и
+`pymtracking.pyi`.
+
+**Симптом:** `GetTrajectory()` конвертировал `Point_t` (float) в
+`cv::Point` (int) неявно, т.е. с усечением; субпиксельные координаты
+фильтра терялись.
+
+**Исправление:** добавлен `GetTrajectoryf()` — `std::vector<Point_t>` без
+потерь. Старый `GetTrajectory()` оставлен для совместимости и теперь явно
+округлёт через `cvRound`. В Python добавлен `GetTrajectoryf()`, возвращающий
+кортежи float (у pybind нет кастера для `cv::Point2f`), обновлён
+`pymtracking.pyi`.
+
+**Проверка:** harness на точке `(10.4, 20.6)`: `GetTrajectoryf()` даёт
+`(10.4, 20.6)`, `GetTrajectory()` — `(10, 21)`; Python smoke получает
+float-кортежи.
+
+---
+
+### M44. ByteTrack: NaN при вырожденном прямоугольнике
+
+**Где:** `src/Tracker/byte_track/BYTETracker.cpp`, `STrack.cpp`.
+
+**Симптом:** `GetTracks` строил `cv::RotatedRect` из трёх точек; для бокса с
+нулевой стороной конструктор делит на ноль и даёт NaN. При разборе
+обнаружился и более ранний источник: `GetXyah` считал `width / height`
+(0/0 для нулевого бокса), после чего NaN попадал в состояние Kalman-фильтра.
+
+**Исправление:** детекции санитайзятся перед созданием `STrack`
+(`SanitizeDetectRect`: стороны `>= 1`, как в `CRegion`), `GetXyah` защищён от
+нулевой высоты, а `GetTracks` строит `RotatedRect` по центру и размеру
+(`ToRotatedRect`, стороны `>= 1`) вместо конструктора из трёх точек.
+
+**Проверка:** harness: нулевой бокс `Rect(10,10,0,0)` даёт трек с конечными
+`center`/`size` (1×1); обычный `Rect(100,100,50,80)` — `center (125,140)`,
+`size 50×80`, `angle 0`; прогон `-e=1`.
+
+---
+
+### M45. Дублирование кода между `AsyncDetector` и `VideoExample`
+
+**Где:** `src/util/Draw.h`, `src/util/CommandLine.h`,
+`example/VideoExample.cpp`, `async_detector/AsyncDetector.{h,cpp}`,
+`example/main.cpp`, `async_detector/main.cpp`.
+
+**Симптом:** две почти одинаковые реализации отрисовки бокса, траектории и
+подписи (с ручным клэмпом к кадру) и два одинаковых набора CLI-ключей в
+`example` и `async_detector`.
+
+**Исправление:** общие `mtutil::DrawTrackBox`, `DrawTrackTrace`,
+`DrawTrackLabel` (общий клэмп и фон подписи; различие «помечать raw-детекции
+или предсказания» вынесено в параметр) и `mtutil::CommonCaptureKeys()`.
+`AsyncDetector::DrawTrack` удалён, `DrawData` использует общие хелперы;
+CLI-ключи собираются из общего набора. Мёртвые `#if 0`-блоки отрисовки
+удалены.
+
+**Проверка:** сборка `Release`; прогон `-e=1` (общий код отрисовки);
+harness прогоняет хелперы на обычном и пустом треке (включая пустую
+палитру); Python-биндинги не затронуты.
+
+---
+
+**Проверка (2026-12-11, MSVC 17.14, конфигурация `build/`):** сборка
+`Release` без ошибок; `MultitargetTracker -e=1` на `data/atrium.avi` (sync,
+`--no_show`), CSV/CVAT-вывод; отдельный harness на `mtracking.lib` проверил
+M3/M27/M31/M34/M35, а также M42 (чистый `IsRobust`), M43
+(`GetTrajectoryf`), M44 (вырожденный и обычный ByteTrack-бокс) и M45
+(хелперы отрисовки); Python-модуль импортируется, трекает синтетические
+детекции и отдаёт `GetTrajectoryf`.
 
 ---

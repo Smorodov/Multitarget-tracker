@@ -82,6 +82,10 @@ class TrackingObject:
         """Return the trajectory as a list of (x, y) integer points, oldest first."""
         ...
 
+    def GetTrajectoryf(self) -> List[Tuple[float, float]]:
+        """Return the trajectory as a list of (x, y) float points with subpixel precision."""
+        ...
+
     def GetBoundingRect(self) -> CvRect:
         """Return the axis-aligned bounding rectangle of the object."""
         ...

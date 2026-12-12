@@ -1,10 +1,41 @@
 #include "BYTETracker.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "defines.h"
 #include "trajectory.h"
 #include "TrackerSettings.h"
+
+namespace
+{
+///
+/// \brief ToRotatedRect
+/// ByteTrack keeps axis-aligned boxes. The 3-point cv::RotatedRect constructor
+/// divides by a zero side for a degenerate box and produces NaN (roadmap M44);
+/// the center/size form is well-defined and clamps the sides to >= 1, like
+/// CRegion does.
+///
+cv::RotatedRect ToRotatedRect(const cv::Rect2f& rect)
+{
+    const cv::Size2f size(std::max(1.f, rect.width), std::max(1.f, rect.height));
+    return cv::RotatedRect(cv::Point2f(rect.x + rect.width * 0.5f, rect.y + rect.height * 0.5f), size, 0.f);
+}
+
+///
+/// \brief SanitizeDetectRect
+/// ByteTrack stores the raw bounding box, while a degenerate detection
+/// (width/height <= 0) makes the xyah aspect ratio 0/0 in the Kalman filter and
+/// poisons the track with NaN (roadmap M44). Clamp the sides to >= 1 like
+/// CRegion does for its rotated rect.
+///
+cv::Rect2f SanitizeDetectRect(const cv::Rect& rect)
+{
+    return cv::Rect2f(static_cast<float>(rect.x), static_cast<float>(rect.y),
+                      std::max(1.f, static_cast<float>(rect.width)),
+                      std::max(1.f, static_cast<float>(rect.height)));
+}
+}
 
 ///
 byte_track::BYTETracker::BYTETracker(const int& frame_rate,
@@ -39,7 +70,8 @@ void byte_track::BYTETracker::GetTracks(std::vector<TrackingObject>& tracks) con
             ? m_lastFrameTime - trace.at(trace.size() - 1).m_frameTime
             : std::chrono::duration<double>(0);
 
-        cv::RotatedRect rr(track->getRect().tl(), cv::Point2f(static_cast<float>(track->getRect().x + track->getRect().width), static_cast<float>(track->getRect().y)), track->getRect().br());
+        const cv::Rect2f rect = track->getRect();
+        const cv::RotatedRect rr = ToRotatedRect(rect);
         TrackingObject to(rr, track->getTrackId(), track->getTrace(), false, cvRound(period.count()), false,
             track->getType(), track->getScore(), track->getVelocity());
 
@@ -76,7 +108,7 @@ void byte_track::BYTETracker::Update(const regions_t& regions, cv::UMat /*currFr
 
     for (const auto &region : regions)
     {
-        const auto strack = std::make_shared<STrack>(region.m_brect, region.m_confidence, region.m_type, frameTime);
+        const auto strack = std::make_shared<STrack>(SanitizeDetectRect(region.m_brect), region.m_confidence, region.m_type, frameTime);
         if (region.m_confidence >= track_thresh_)
             det_stracks.push_back(strack);
         else

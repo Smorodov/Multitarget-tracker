@@ -1,5 +1,6 @@
 #include "STrack.h"
 
+#include <algorithm>
 #include <cstddef>
 
 byte_track::STrack::STrack(const cv::Rect2f& rect, const float& score, objtype_t type, time_point_t currTime) :
@@ -76,10 +77,13 @@ cv::Vec<track_t, 2> byte_track::STrack::getVelocity() const
 
 byte_track::KalmanFilter::DetectBox GetXyah(const cv::Rect2f& rect)
 {
+    // Guard the xyah aspect ratio: a zero height used to produce 0/0 == NaN,
+    // which then propagated into the Kalman state and GetTracks (roadmap M44).
+    const float height = std::max(rect.height, 1e-6f);
     return byte_track::KalmanFilter::DetectBox(
         rect.x + rect.width / 2.f,
         rect.y + rect.height / 2.f,
-        rect.width / rect.height,
+        rect.width / height,
         rect.height
     );
 }

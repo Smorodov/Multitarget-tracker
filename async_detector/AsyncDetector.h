@@ -79,7 +79,6 @@ private:
 	FramesQueue m_framesQue;
 
 	void DrawData(frame_ptr frameInfo, int framesCounter, int currTime);
-    void DrawTrack(cv::Mat frame, const TrackingObject& track, bool drawTrajectory = true);
 
     static void CaptureThread(std::string fileName, int startFrame, std::atomic<int>* framesCount, std::atomic<float>* fps, FramesQueue* framesQue, std::atomic<bool>* stopFlag);
     static void DetectThread(const config_t& config, cv::Mat firstFrame, FramesQueue* framesQue, std::atomic<bool>* stopFlag);
