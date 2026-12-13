@@ -300,11 +300,16 @@ void VideoExample::AsyncProcess()
         m_logger->debug("--- waiting tracking from {0} ind = {1}", processCounter % 2, processCounter);
         {
             std::unique_lock<std::mutex> lock(frameInfo.m_mutex);
-            if (!frameInfo.m_cond.wait_for(lock, std::chrono::milliseconds(m_captureTimeOut), [&frameInfo] { return frameInfo.m_captured.load(); }))
+            if (!frameInfo.m_cond.wait_for(lock, std::chrono::milliseconds(m_captureTimeOut),
+                [&frameInfo, &stopCapture] { return frameInfo.m_captured.load() || stopCapture.load(); }))
             {
                 m_logger->info("--- Wait frame timeout!");
                 break;
             }
+            // The capture thread stopped (EOF / end_frame) without producing
+            // another frame: normal end of the stream, not a timeout.
+            if (!frameInfo.m_captured.load())
+                break;
         }
         m_logger->debug("--- tracking from {} in progress...", processCounter % 2);
         if (!m_isTrackerInitialized)
@@ -396,11 +401,22 @@ void VideoExample::AsyncProcess()
 ///
 void VideoExample::CaptureAndDetect(VideoExample* thisPtr, std::atomic<bool>& stopCapture)
 {
+    // Wakes the tracking thread when no more frames are coming, so it does not
+    // sit out the whole m_captureTimeOut (60 s) on end_frame/EOF.
+    auto stopAndNotify = [thisPtr, &stopCapture] {
+        stopCapture = true;
+        for (auto& fi : thisPtr->m_frameInfo)
+        {
+            std::lock_guard<std::mutex> lock(fi.m_mutex);
+            fi.m_cond.notify_all();
+        }
+    };
+
     cv::VideoCapture capture;
     if (!thisPtr->OpenCapture(capture))
     {
         thisPtr->m_logger->critical("+++ Can't open {}", thisPtr->m_inFile);
-        stopCapture = true;
+        stopAndNotify();
         return;
     }
 
@@ -487,7 +503,7 @@ void VideoExample::CaptureAndDetect(VideoExample* thisPtr, std::atomic<bool>& st
 
 		++processCounter;
     }
-    stopCapture = true;
+    stopAndNotify();
 }
 
 ///

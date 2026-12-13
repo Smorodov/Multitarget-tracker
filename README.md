@@ -72,6 +72,7 @@ Project docs:
 - [docs/m2-refactoring-plan.md](docs/m2-refactoring-plan.md) — 2.0 API/namespace refactoring plan and status
 - [docs/reid.md](docs/reid.md) — ReID models, settings and benchmark interpretation
 - [docs/mot_bench.md](docs/mot_bench.md) — MOT benchmark protocol and the `mot_eval` tool
+- [docs/sat_bench.md](docs/sat_bench.md) — Jilin-1 satellite benchmark: SAT-MTB quality + MP4 speed (`data/sat_bench.ps1`)
 - [docs/gpu-pipeline.md](docs/gpu-pipeline.md) — GPU decode/preprocess analysis (optional work)
 
 ### Core Components
