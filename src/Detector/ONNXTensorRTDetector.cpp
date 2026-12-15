@@ -324,6 +324,14 @@ void ONNXTensorRTDetector::Detect(const cv::UMat& colorFrame)
 				0, static_cast<track_t>(0));
 			//std::cout << "nms for " << tmpRegions.size() << " objects - result " << m_regions.size() << std::endl;
 		}
+		else
+		{
+			// A frame smaller than the network input produces exactly one crop.
+			// NMS is a no-op there, but it used to be the only path that copied
+			// the crop results into m_regions, so those detections were dropped
+			// (600x600 SAT-MTB frames with max_crop_ratio=1 yielded zero boxes).
+			m_regions = std::move(tmpRegions);
+		}
     }
 }
 

@@ -40,6 +40,14 @@
   `m_lastRobust` must use the return value of `IsRobust`.
 - `GetTrajectory()` now rounds explicitly (`cvRound`) instead of relying on
   truncating float-to-int conversion (roadmap M43).
+- NMS now uses the fixed and tested C++17 implementation from
+  `thirdparty/nms` (`nms::nms`) with safe double-precision IoU geometry,
+  explicit input validation and deterministic score/tie ordering.
+  `src/mtracking/nms.h` is now a class-aware adapter (`nms3`) that preserves
+  per-class suppression and the kept source indices for segmentation masks;
+  the unused legacy `nms`/`nms2` helpers were removed. Invalid rectangles and
+  non-finite scores are rejected with `std::invalid_argument`, as specified by
+  the new library.
 
 ### Fixed
 

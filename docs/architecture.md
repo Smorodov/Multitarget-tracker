@@ -44,7 +44,7 @@
 │   ├── mtracking/                 «публичное» ядро типов
 │   │   ├── defines.h              CRegion, TrackID, enums, математика, helpers
 │   │   ├── object_types.*         TypeConverter: строки <-> objtype_t
-│   │   └── nms.h                  nms/nms2/nms3
+│   │   └── nms.h                  адаптер class-aware NMS над thirdparty/nms
 │   ├── Tracker/                   библиотека mtracking
 │   │   ├── BaseTracker.*          абстрактный API + фабрика; CTracker
 │   │   ├── track.*                CTrack — состояние одной цели
@@ -67,7 +67,7 @@
 │   └── python_bind/mtracker.cpp   pybind11-модуль pymtracking
 ├── async_detector/                отдельное приложение: 4-поточный конвейер
 ├── example/                       основное приложение и примеры
-└── thirdparty/                    inih, spdlog, pybind11, Circular_Code
+└── thirdparty/                    inih, spdlog, pybind11, Circular_Code, nms
 ```
 
 ### 2.1 Артефакты сборки
@@ -513,7 +513,8 @@ VIBE обновляется в OpenMP-цикле и использует thread-
 `Init` читает модель (`readNet`), настраивает backend/target, список классов,
 порог, кропы; по форме выходов пытается определить входной размер.
 `Detect` либо обрабатывает кадр целиком, либо режет на перекрывающиеся кропы
-(`GetCrops`) и объединяет результаты через `nms3`. `DetectInCrop` вызывает
+(`GetCrops`) и объединяет результаты через `nms3` (адаптер над `nms::nms` из
+`thirdparty/nms`). `DetectInCrop` вызывает
 `net.forward` и специализированный парсер по `m_netType`:
 
 * `ParseOldYOLO` — `DetectionOutput`/`Region` (YOLOv3/v4, SSD);
@@ -768,7 +769,7 @@ Python-обёртка, `async_detector`, `BUILD_CARS_COUNTING`, `BUILD_ONNX_TENS
 |---|---|
 | `src/mtracking/defines.h` | `CRegion`, `TrackID`, enums, `Clamp`, `DrawFilledRect`, `SaveMat` |
 | `src/mtracking/object_types.*` | глобальный реестр типов объектов |
-| `src/mtracking/nms.h` | NMS (3 варианта) |
+| `src/mtracking/nms.h` | адаптер class-aware NMS (`nms3`) над `thirdparty/nms` |
 | `src/Tracker/BaseTracker.*` | `BaseTracker`, `CTracker`, фабрика |
 | `src/Tracker/track.*` | `CTrack`: фильтр, дистанции, статика, внешний трекер |
 | `src/Tracker/trajectory.h` | `Trace`, `TrackingObject`, LS-аппроксимация |

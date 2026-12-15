@@ -60,6 +60,7 @@ endif(USE_OCV_BGFG)
 include_directories(${PROJECT_SOURCE_DIR})
 include_directories(${PROJECT_SOURCE_DIR}/../src)
 include_directories(${PROJECT_SOURCE_DIR}/..)
+include_directories(${CMAKE_SOURCE_DIR}/thirdparty/nms/include)
 
 add_library(${PROJECT_NAME} ${MT_LIBRARY_TYPE}
 	${detector_sources})

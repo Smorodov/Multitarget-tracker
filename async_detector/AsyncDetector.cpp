@@ -13,6 +13,7 @@
 /// \param parser
 ///
 AsyncDetector::AsyncDetector(const cv::CommandLineParser& parser)
+    : m_motResultsWriter(parser.get<std::string>("mot_res"))
 {
     m_inFile = parser.get<std::string>(0);
     m_outFile = parser.get<std::string>("out");
@@ -20,10 +21,73 @@ AsyncDetector::AsyncDetector(const cv::CommandLineParser& parser)
     m_startFrame = parser.get<int>("start_frame");
     m_endFrame = parser.get<int>("end_frame");
     m_finishDelay = parser.get<int>("end_delay");
+    m_noShow = parser.get<int>("no_show") != 0;
 
     m_colors = mtutil::DefaultPalette();
 
+    // Optional ini file shared with the example app. Without it the pipeline
+    // keeps its historical hard-coded detector/tracker configuration below.
+    const std::string settingsFile = parser.get<std::string>("settings");
+    if (!settingsFile.empty())
+    {
+        m_trackerSettingsLoaded = ParseTrackerSettings(settingsFile, m_trackerSettings);
+        if (!m_trackerSettingsLoaded)
+            std::cerr << "AsyncDetector: can not load settings " << settingsFile
+                      << ", using built-in defaults" << std::endl;
+    }
+
     m_logger = mtutil::CreateLogger("traffic", m_showLogsLevel);
+}
+
+///
+/// \brief AsyncDetector::BuildDetectorConfig
+/// \return detector config from the ini file, or the historical built-in one
+///
+config_t AsyncDetector::BuildDetectorConfig() const
+{
+    config_t detectorConfig;
+
+    if (m_trackerSettingsLoaded)
+    {
+        detectorConfig.emplace("modelConfiguration", m_trackerSettings.m_nnConfig);
+        detectorConfig.emplace("modelBinary", m_trackerSettings.m_nnWeights);
+        detectorConfig.emplace("confidenceThreshold", std::to_string(m_trackerSettings.m_confidenceThreshold));
+        detectorConfig.emplace("classNames", m_trackerSettings.m_classNames);
+        detectorConfig.emplace("maxCropRatio", std::to_string(m_trackerSettings.m_maxCropRatio));
+        detectorConfig.emplace("maxBatch", std::to_string(m_trackerSettings.m_maxBatch));
+        detectorConfig.emplace("gpuId", std::to_string(m_trackerSettings.m_gpuId));
+        detectorConfig.emplace("net_type", m_trackerSettings.m_netType);
+        detectorConfig.emplace("inference_precision", m_trackerSettings.m_inferencePrecision);
+        detectorConfig.emplace("video_memory", std::to_string(m_trackerSettings.m_maxVideoMemory));
+
+        for (const auto& wname : m_trackerSettings.m_whiteList)
+            detectorConfig.emplace("white_list", wname);
+    }
+    else
+    {
+#ifdef _WIN32
+        std::string pathToModel = "../../data/";
+#else
+        std::string pathToModel = "../data/";
+#endif
+        // Legacy Darknet YOLOv4 is not supported by the ONNX/TensorRT backend,
+        // use an exported ONNX model instead.
+        detectorConfig.emplace("modelConfiguration", pathToModel + "coco/yolo11s.onnx");
+        detectorConfig.emplace("modelBinary", pathToModel + "coco/yolo11s.onnx");
+        detectorConfig.emplace("net_type", "YOLOV11");
+        detectorConfig.emplace("classNames", pathToModel + "coco/coco.names");
+        detectorConfig.emplace("confidenceThreshold", "0.3");
+        detectorConfig.emplace("maxCropRatio", "3.0");
+
+        detectorConfig.emplace("white_list", "person");
+        detectorConfig.emplace("white_list", "car");
+        detectorConfig.emplace("white_list", "bicycle");
+        detectorConfig.emplace("white_list", "motorbike");
+        detectorConfig.emplace("white_list", "bus");
+        detectorConfig.emplace("white_list", "truck");
+    }
+
+    return detectorConfig;
 }
 
 ///
@@ -36,11 +100,16 @@ void AsyncDetector::Process()
 
     std::atomic<bool> stopFlag{ false };
 
-    std::thread thCapture(CaptureThread, m_inFile, m_startFrame, &m_framesCount, &m_fps, &m_framesQue, &stopFlag);
+    const config_t detectorConfig = BuildDetectorConfig();
+    std::thread thCapture(CaptureThread, m_inFile, m_startFrame, &m_framesCount, &m_fps, &m_framesQue, &stopFlag,
+                          detectorConfig, m_trackerSettings, m_trackerSettingsLoaded, &m_motResultsWriter);
 
 #ifndef SILENT_WORK
-    cv::namedWindow("Video", cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
-    cv::waitKey(1);
+    if (!m_noShow)
+    {
+        cv::namedWindow("Video", cv::WINDOW_NORMAL | cv::WINDOW_KEEPRATIO);
+        cv::waitKey(1);
+    }
 #endif
 
 	cv::VideoWriter writer;
@@ -74,12 +143,15 @@ void AsyncDetector::Process()
 		}
 
 #ifndef SILENT_WORK
-        cv::imshow("Video", processedFrame->m_frame);
+        if (!m_noShow)
+        {
+            cv::imshow("Video", processedFrame->m_frame);
 
-		int waitTime = 1;// std::max<int>(1, cvRound(1000 / m_fps - currTime));
-        int k = cv::waitKey(waitTime);
-        if (k == 27)
-            break;
+            int waitTime = 1;// std::max<int>(1, cvRound(1000 / m_fps - currTime));
+            int k = cv::waitKey(waitTime);
+            if (k == 27)
+                break;
+        }
 #else
         //std::this_thread::sleep_for(std::chrono::milliseconds(1));
 #endif
@@ -99,9 +171,12 @@ void AsyncDetector::Process()
     if (thCapture.joinable())
         thCapture.join();
 
+    m_motResultsWriter.Save();
+
     m_logger->info("algorithms time = {}", allTime / freq);
 #ifndef SILENT_WORK
-	cv::waitKey(m_finishDelay);
+    if (!m_noShow)
+        cv::waitKey(m_finishDelay);
 #endif
 }
 
@@ -143,7 +218,8 @@ void AsyncDetector::DrawData(frame_ptr frameInfo, int framesCounter, int currTim
 /// \param framesQue
 /// \param stopFlag
 ///
-void AsyncDetector::CaptureThread(std::string fileName, int startFrame, std::atomic<int>* framesCount, std::atomic<float>* fps, FramesQueue* framesQue, std::atomic<bool>* stopFlag)
+void AsyncDetector::CaptureThread(std::string fileName, int startFrame, std::atomic<int>* framesCount, std::atomic<float>* fps, FramesQueue* framesQue, std::atomic<bool>* stopFlag,
+                                  const config_t& detectorConfig, const TrackerSettings& trackerSettingsPrototype, bool trackerSettingsLoaded, MOTResultsWriter* resultsWriter)
 {
     cv::VideoCapture capture;
     if (fileName.size() == 1)
@@ -166,65 +242,36 @@ void AsyncDetector::CaptureThread(std::string fileName, int startFrame, std::ato
     fps->store(std::max(1.f, (float)capture.get(cv::CAP_PROP_FPS)));
 	int frameHeight = cvRound(capture.get(cv::CAP_PROP_FRAME_HEIGHT));
 
-    // Detector
-    config_t detectorConfig;
-
-#ifdef _WIN32
-    std::string pathToModel = "../../data/";
-#else
-    std::string pathToModel = "../data/";
-#endif
-
-#if 0
-	detectorConfig.emplace("modelConfiguration", pathToModel + "yolov3-tiny.cfg");
-	detectorConfig.emplace("modelBinary", pathToModel + "yolov3-tiny.weights");
-	detectorConfig.emplace("net_type", "YOLOV3");
-#else
-    // Legacy Darknet YOLOv4 is not supported by the ONNX/TensorRT backend,
-    // use an exported ONNX model instead.
-    detectorConfig.emplace("modelConfiguration", pathToModel + "coco/yolo11s.onnx");
-    detectorConfig.emplace("modelBinary", pathToModel + "coco/yolo11s.onnx");
-    detectorConfig.emplace("net_type", "YOLOV11");
-#endif
-    detectorConfig.emplace("classNames", pathToModel + "coco/coco.names");
-    detectorConfig.emplace("confidenceThreshold", "0.3");
-    detectorConfig.emplace("maxCropRatio", "3.0");
-	
-#if 1
-    detectorConfig.emplace("white_list", "person");
-    detectorConfig.emplace("white_list", "car");
-    detectorConfig.emplace("white_list", "bicycle");
-    detectorConfig.emplace("white_list", "motorbike");
-    detectorConfig.emplace("white_list", "bus");
-    detectorConfig.emplace("white_list", "truck");
-#endif
-
-    // Tracker
-    const int minStaticTime = 5;
-
-    TrackerSettings trackerSettings;
-	trackerSettings.SetDistance(tracking::DistCenters);
-    trackerSettings.m_kalmanType = tracking::KalmanLinear;
-    trackerSettings.m_filterGoal = tracking::FilterRect;
-    trackerSettings.m_lostTrackType = tracking::TrackCSRT; // Use KCF tracker for collisions resolving. Used if m_filterGoal == tracking::FilterRect
-    trackerSettings.m_matchType = tracking::MatchHungrian;
-    trackerSettings.m_dt = 0.2f;                           // Delta time for Kalman filter
-    trackerSettings.m_accelNoiseMag = 0.3f;                // Accel noise magnitude for Kalman filter
-    trackerSettings.m_distThres = 0.8f;                    // Distance threshold between region and object on two frames
-    trackerSettings.m_minAreaRadiusPix = frameHeight / 20.f;
-
-    trackerSettings.m_useAbandonedDetection = false;
-    if (trackerSettings.m_useAbandonedDetection)
+    // Tracker. With a settings file the ini drives both the detector and the
+    // tracker; otherwise the historical defaults of this example are used.
+    TrackerSettings trackerSettings = trackerSettingsPrototype;
+    if (!trackerSettingsLoaded)
     {
-        trackerSettings.m_minStaticTime = minStaticTime;
-        trackerSettings.m_maxStaticTime = 60;
-        trackerSettings.m_maximumAllowedLostTime = trackerSettings.m_minStaticTime;      // Maximum allowed lost time
-        trackerSettings.m_maxTraceLength = 2 * trackerSettings.m_maximumAllowedLostTime; // Maximum trace length
-    }
-    else
-    {
-        trackerSettings.m_maximumAllowedLostTime = 2.; // Maximum allowed lost time
-        trackerSettings.m_maxTraceLength = 4.;         // Maximum trace length
+        const int minStaticTime = 5;
+
+        trackerSettings.SetDistance(tracking::DistCenters);
+        trackerSettings.m_kalmanType = tracking::KalmanLinear;
+        trackerSettings.m_filterGoal = tracking::FilterRect;
+        trackerSettings.m_lostTrackType = tracking::TrackCSRT; // Use KCF tracker for collisions resolving. Used if m_filterGoal == tracking::FilterRect
+        trackerSettings.m_matchType = tracking::MatchHungrian;
+        trackerSettings.m_dt = 0.2f;                           // Delta time for Kalman filter
+        trackerSettings.m_accelNoiseMag = 0.3f;                // Accel noise magnitude for Kalman filter
+        trackerSettings.m_distThres = 0.8f;                    // Distance threshold between region and object on two frames
+        trackerSettings.m_minAreaRadiusPix = frameHeight / 20.f;
+
+        trackerSettings.m_useAbandonedDetection = false;
+        if (trackerSettings.m_useAbandonedDetection)
+        {
+            trackerSettings.m_minStaticTime = minStaticTime;
+            trackerSettings.m_maxStaticTime = 60;
+            trackerSettings.m_maximumAllowedLostTime = trackerSettings.m_minStaticTime;      // Maximum allowed lost time
+            trackerSettings.m_maxTraceLength = 2 * trackerSettings.m_maximumAllowedLostTime; // Maximum trace length
+        }
+        else
+        {
+            trackerSettings.m_maximumAllowedLostTime = 2.; // Maximum allowed lost time
+            trackerSettings.m_maxTraceLength = 4.;         // Maximum trace length
+        }
     }
 
     // Capture the first frame
@@ -234,7 +281,7 @@ void AsyncDetector::CaptureThread(std::string fileName, int startFrame, std::ato
 	++frameInd;
 
     std::thread thDetection(DetectThread, detectorConfig, firstFrame, framesQue, stopFlag);
-    std::thread thTracking(TrackingThread, trackerSettings, framesQue, fps->load(), stopFlag);
+    std::thread thTracking(TrackingThread, trackerSettings, framesQue, fps->load(), stopFlag, resultsWriter);
 
     // Capture frame
     for (; !stopFlag->load();)
@@ -313,7 +360,7 @@ void AsyncDetector::DetectThread(const config_t& config, cv::Mat firstFrame, Fra
 /// \brief AsyncDetector::TrackingThread
 /// \param
 ///
-void AsyncDetector::TrackingThread(const TrackerSettings& settings, FramesQueue* framesQue, float fps, std::atomic<bool>* stopFlag)
+void AsyncDetector::TrackingThread(const TrackerSettings& settings, FramesQueue* framesQue, float fps, std::atomic<bool>* stopFlag, MOTResultsWriter* resultsWriter)
 {
     std::unique_ptr<BaseTracker> tracker = BaseTracker::CreateTracker(settings, fps);
     if (!tracker)
@@ -331,6 +378,9 @@ void AsyncDetector::TrackingThread(const TrackerSettings& settings, FramesQueue*
             tracker->Update(frameInfo->m_regions, frameInfo->m_clFrame, frameInfo->m_frameTimeStamp);
             tracker->GetTracks(frameInfo->m_tracks);
             frameInfo->m_trackDt = cv::getTickCount() - t1;
+
+            if (resultsWriter)
+                resultsWriter->NewDetects(static_cast<int>(frameInfo->m_frameInd), frameInfo->m_tracks, 0);
 
             frameInfo->m_inTracker.store(FrameInfo::StateCompleted);
             framesQue->Signal(frameInfo->m_dt);

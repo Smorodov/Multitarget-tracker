@@ -11,6 +11,7 @@
 
 #include "BaseDetector.h"
 #include "BaseTracker.h"
+#include "motResultsWriter.h"
 
 #include "spdlog/spdlog.h"
 #include "spdlog/async.h"
@@ -73,16 +74,25 @@ private:
     int m_startFrame = 0;
     int m_endFrame = 0;
     int m_finishDelay = 0;
+    bool m_noShow = false;
     std::atomic<int> m_framesCount{ 0 };
     std::vector<cv::Scalar> m_colors;
 
 	FramesQueue m_framesQue;
 
+    TrackerSettings m_trackerSettings;
+    bool m_trackerSettingsLoaded = false;
+
+	MOTResultsWriter m_motResultsWriter;
+
 	void DrawData(frame_ptr frameInfo, int framesCounter, int currTime);
 
-    static void CaptureThread(std::string fileName, int startFrame, std::atomic<int>* framesCount, std::atomic<float>* fps, FramesQueue* framesQue, std::atomic<bool>* stopFlag);
+    config_t BuildDetectorConfig() const;
+
+    static void CaptureThread(std::string fileName, int startFrame, std::atomic<int>* framesCount, std::atomic<float>* fps, FramesQueue* framesQue, std::atomic<bool>* stopFlag,
+                              const config_t& detectorConfig, const TrackerSettings& trackerSettingsPrototype, bool trackerSettingsLoaded, MOTResultsWriter* resultsWriter);
     static void DetectThread(const config_t& config, cv::Mat firstFrame, FramesQueue* framesQue, std::atomic<bool>* stopFlag);
-	static void TrackingThread(const TrackerSettings& settings, FramesQueue* framesQue, float fps, std::atomic<bool>* stopFlag);
+	static void TrackingThread(const TrackerSettings& settings, FramesQueue* framesQue, float fps, std::atomic<bool>* stopFlag, MOTResultsWriter* resultsWriter);
 
     std::shared_ptr<spdlog::logger> m_logger;
 };

@@ -52,21 +52,6 @@ private:
 };
 
 ///
-/// \brief The SPBipart class
-///
-class SPBipart final : public ShortPathCalculator
-{
-public:
-    SPBipart(const SPSettings& settings)
-        : ShortPathCalculator(settings)
-    {
-        //std::cout << "SPBipart" << std::endl;
-    }
-
-    void Solve(const distMatrix_t& costMatrix, size_t colsTracks, size_t rowsRegions, assignments_t& assignmentT2R, track_t maxCost) override;
-};
-
-///
 /// \brief The SPLAPJV class
 ///
 class SPLAPJV final : public ShortPathCalculator

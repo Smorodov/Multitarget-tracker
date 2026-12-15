@@ -737,13 +737,13 @@ void CTracker::CreateDistaceMatrix(const regions_t& regions,
 				assert(ind == tracking::DistsCount);
 			}
 
-			costMatrix[i + j * colsTracks] = dist;
-            if constexpr (DIST_LOGS)
-                    std::cout << "costMatrix[" << j << "][" << i << "] (or " << (i + j * colsTracks) << ") = " << dist << std::endl;
-
             if (!std::isfinite(dist) || dist < 0)
                 dist = maxPossibleCost;
             dist = std::min(dist, maxPossibleCost);
+
+			costMatrix[i + j * colsTracks] = dist;
+            if constexpr (DIST_LOGS)
+                    std::cout << "costMatrix[" << j << "][" << i << "] (or " << (i + j * colsTracks) << ") = " << dist << std::endl;
 
 			if (dist > maxCost)
 				maxCost = dist;
