@@ -11,14 +11,17 @@ static void Help()
 {
     printf("\nExample of the AsyncDetector\n"
            "Usage: \n"
-           "          ./AsyncDetector <path to movie file> [--start_frame]=<start a video from this position> [--end_frame]=<play a video to this position> [--end_delay]=<delay in milliseconds after video ending> [--out]=<name of result video file> [--show_logs]=<show logs> \n\n"
+           "          ./AsyncDetector <path to movie file> [--start_frame]=<start a video from this position> [--end_frame]=<play a video to this position> [--end_delay]=<delay in milliseconds after video ending> [--out]=<name of result video file> [--show_logs]=<show logs> [--settings]=<ini file> [--mot_res]=<MOTChallenge results file> \n\n"
            "Press:\n"
            "\'m\' key for change mode: play|pause. When video is paused you can press any key for get next frame. \n\n"
            "Press Esc to exit from video \n\n"
            );
 }
 
-const char* keys = mtutil::CommonCaptureKeys();
+const std::string keys = std::string(mtutil::CommonCaptureKeys()) +
+    "{ s settings         |                    | Path to the ini file with tracking settings | }"
+    "{ no_show             |0                   | Do not show video windows (for batch runs and benchmarks) | }"
+    "{ mot_res             |                    | Path to the txt file in MOTChallenge format with tracking result | }";
 
 // ----------------------------------------------------------------------
 

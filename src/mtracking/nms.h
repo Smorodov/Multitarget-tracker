@@ -1,151 +1,37 @@
 #pragma once
-#include <opencv2/opencv.hpp>
-#include <assert.h>
+
+#include <nms/nms.hpp>
+#include <nms/opencv.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <limits>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 /**
- * @brief nms
- * Non maximum suppression
- * @param srcRects
- * @param resRects
- * @param thresh
- * @param neighbors
- */
-inline void nms(const std::vector<cv::Rect>& srcRects,
-                std::vector<cv::Rect>& resRects,
-                float thresh,
-                int neighbors = 0)
-{
-    resRects.clear();
-
-    const size_t size = srcRects.size();
-    if (!size)
-        return;
-
-    // Sort the bounding boxes by the bottom - right y - coordinate of the bounding box
-    std::multimap<int, size_t> idxs;
-    for (size_t i = 0; i < size; ++i)
-    {
-        idxs.emplace(srcRects[i].br().y, i);
-    }
-
-    // keep looping while some indexes still remain in the indexes list
-    while (idxs.size() > 0)
-    {
-        // grab the last rectangle
-        auto lastElem = --std::end(idxs);
-        const cv::Rect& rect1 = srcRects[lastElem->second];
-
-        int neigborsCount = 0;
-
-        idxs.erase(lastElem);
-
-        for (auto pos = std::begin(idxs); pos != std::end(idxs); )
-        {
-            // grab the current rectangle
-            const cv::Rect& rect2 = srcRects[pos->second];
-
-			float intArea = static_cast<float>((rect1 & rect2).area());
-			float unionArea = static_cast<float>(rect1.area() + rect2.area() - intArea);
-            float overlap = (unionArea > 0.f) ? (intArea / unionArea) : 0.f;
-
-            // if there is sufficient overlap, suppress the current bounding box
-            if (overlap > thresh)
-            {
-                pos = idxs.erase(pos);
-                ++neigborsCount;
-            }
-            else
-            {
-                ++pos;
-            }
-        }
-        if (neigborsCount >= neighbors)
-            resRects.push_back(rect1);
-    }
-}
-
-/**
- * @brief nms2
- * Non maximum suppression with detection scores
- * @param srcRects
- * @param scores
- * @param resRects
- * @param thresh
- * @param neighbors
- */
-inline void nms2(const std::vector<cv::Rect>& srcRects,
-                 const std::vector<float>& scores,
-                 std::vector<cv::Rect>& resRects,
-                 float thresh,
-                 int neighbors = 0,
-                 float minScoresSum = 0.f)
-{
-    resRects.clear();
-
-    const size_t size = srcRects.size();
-    if (!size)
-        return;
-
-    assert(srcRects.size() == scores.size());
-
-    // Sort the bounding boxes by the detection score
-    std::multimap<float, size_t> idxs;
-    for (size_t i = 0; i < size; ++i)
-    {
-        idxs.emplace(scores[i], i);
-    }
-
-    // keep looping while some indexes still remain in the indexes list
-    while (idxs.size() > 0)
-    {
-        // grab the last rectangle
-        auto lastElem = --std::end(idxs);
-        const cv::Rect& rect1 = srcRects[lastElem->second];
-
-        int neigborsCount = 0;
-        float scoresSum = lastElem->first;
-
-        idxs.erase(lastElem);
-
-        for (auto pos = std::begin(idxs); pos != std::end(idxs); )
-        {
-            // grab the current rectangle
-            const cv::Rect& rect2 = srcRects[pos->second];
-
-            float intArea = static_cast<float>((rect1 & rect2).area());
-            float unionArea = static_cast<float>(rect1.area() + rect2.area() - intArea);
-            float overlap = (unionArea > 0.f) ? (intArea / unionArea) : 0.f;
-
-            // if there is sufficient overlap, suppress the current bounding box
-            if (overlap > thresh)
-            {
-                scoresSum += pos->first;
-                pos = idxs.erase(pos);
-                ++neigborsCount;
-            }
-            else
-            {
-                ++pos;
-            }
-        }
-        if (neigborsCount >= neighbors && scoresSum >= minScoresSum)
-            resRects.push_back(rect1);
-    }
-}
-
-
-/**
- * @brief nms3
- * Non maximum suppression with detection scores
- * @param srcRects
- * @param resRects
- * @param thresh
- * @param neighbors
- * @param minScoresSum
+ * @brief Class-aware non-maximum suppression for detector candidates.
+ *
+ * This is a compatibility adapter for the detectors that suppress boxes only
+ * against other boxes of the same class. The suppression itself is delegated
+ * to the tested greedy NMS from thirdparty/nms.
+ *
+ * @param srcRects Input candidates.
+ * @param resRects Kept candidates, ordered by score descending and then by
+ *        source index ascending.
+ * @param thresh IoU threshold; boxes with IoU greater than it are suppressed.
+ * @param GetRect Extracts cv::Rect from a candidate.
+ * @param GetScore Extracts the detection score from a candidate.
+ * @param GetType Extracts the class/type from a candidate.
+ * @param neighbors Minimum number of suppressed same-class boxes required to
+ *        keep a candidate (0 keeps every non-suppressed box).
+ * @param minScoresSum Minimum sum of the candidate score and the scores of the
+ *        boxes it suppressed.
  * @param srcIndices Optional: receives the indices of the kept objects in
- *        srcRects, in the same order as resRects. Used by the detectors that
- *        must post-process only the surviving regions (e.g. the OpenCV DNN
- *        segmentation masks, decoded after NMS instead of for every candidate).
+ *        srcRects, in the same order as resRects.
  */
 template<typename OBJ, typename GET_RECT_FUNC, typename GET_SCORE_FUNC, typename GET_TYPE_FUNC, typename T>
 inline void nms3(const std::vector<OBJ>& srcRects,
@@ -158,69 +44,114 @@ inline void nms3(const std::vector<OBJ>& srcRects,
                  T minScoresSum = 0,
                  std::vector<size_t>* srcIndices = nullptr)
 {
-    resRects.clear();
     if (srcIndices != nullptr)
         srcIndices->clear();
 
-    const size_t size = srcRects.size();
-    if (!size)
+    // The output-parameter overloads of the new library are alias-safe; keep
+    // the same guarantee for this adapter.
+    std::vector<OBJ> srcCopy;
+    const std::vector<OBJ>* src = &srcRects;
+    if (&srcRects == &resRects)
+    {
+        srcCopy = srcRects;
+        src = &srcCopy;
+    }
+
+    if (src->empty())
+    {
+        resRects.clear();
         return;
-
-    // Sort the bounding boxes by the detection score
-    std::multimap<T, size_t> idxs;
-    for (size_t i = 0; i < size; ++i)
-    {
-        idxs.emplace(GetScore(srcRects[i]), i);
     }
 
-    // keep looping while some indexes still remain in the indexes list
-    while (idxs.size() > 0)
+    using Type = std::decay_t<decltype(GetType((*src).front()))>;
+
+    struct Group
     {
-        // grab the last rectangle
-        auto lastElem = --std::end(idxs);
-        size_t lastPos = lastElem->second;
-        const cv::Rect& rect1 = GetRect(srcRects[lastPos]);
-        auto type1 = GetType(srcRects[lastPos]);
+        Type type;
+        std::vector<size_t> indices;
+    };
+    std::vector<Group> groups;
+    groups.reserve(src->size());
 
-        int neigborsCount = 0;
-        T scoresSum = lastElem->first;
-
-        idxs.erase(lastElem);
-
-        for (auto pos = std::begin(idxs); pos != std::end(idxs); )
+    for (size_t i = 0; i < src->size(); ++i)
+    {
+        const Type type = GetType((*src)[i]);
+        auto group = groups.begin();
+        for (; group != groups.end(); ++group)
         {
-            // grab the current rectangle
-            auto type2 = GetType(srcRects[pos->second]);
-            if (type1 == type2)
-            {
-                const cv::Rect& rect2 = GetRect(srcRects[pos->second]);
-
-                float intArea = static_cast<float>((rect1 & rect2).area());
-                float unionArea = static_cast<float>(rect1.area() + rect2.area() - intArea);
-                float overlap = (unionArea > 0.f) ? (intArea / unionArea) : 0.f;
-
-                // if there is sufficient overlap, suppress the current bounding box
-                if (overlap > thresh)
-                {
-                    scoresSum += pos->first;
-                    pos = idxs.erase(pos);
-                    ++neigborsCount;
-                }
-                else
-                {
-                    ++pos;
-                }
-            }
-            else
-            {
-                ++pos;
-            }
+            if (group->type == type)
+                break;
         }
-        if (neigborsCount >= neighbors && scoresSum >= minScoresSum)
+        if (group == groups.end())
         {
-            resRects.push_back(srcRects[lastPos]);
-            if (srcIndices != nullptr)
-                srcIndices->push_back(lastPos);
+            groups.push_back(Group{ type, {} });
+            group = std::prev(groups.end());
+        }
+        group->indices.push_back(i);
+    }
+
+    nms::NmsOptions options;
+    options.iouThreshold = static_cast<double>(thresh);
+    options.minNeighbors = neighbors;
+    options.minScoreSum = static_cast<double>(minScoresSum);
+    // nms3 has no score filter of its own; the detectors filter confidence
+    // before calling NMS. Keep every finite score, including negative ones.
+    options.scoreThreshold = -std::numeric_limits<double>::max();
+
+    struct Kept
+    {
+        size_t sourceIndex;
+        float score;
+    };
+    std::vector<Kept> kept;
+    kept.reserve(src->size());
+
+    for (const Group& group : groups)
+    {
+        std::vector<nms::Detection> detections;
+        detections.reserve(group.indices.size());
+        for (size_t index : group.indices)
+        {
+            detections.push_back(nms::opencv::fromCv(
+                GetRect((*src)[index]), static_cast<float>(GetScore((*src)[index]))));
+        }
+
+        const std::vector<nms::Detection> keptGroup = nms::nms(detections, options);
+        std::vector<bool> matched(detections.size(), false);
+        for (const nms::Detection& detection : keptGroup)
+        {
+            bool found = false;
+            for (size_t i = 0; i < detections.size(); ++i)
+            {
+                if (!matched[i] && detections[i] == detection)
+                {
+                    matched[i] = true;
+                    kept.push_back(Kept{ group.indices[i], detection.score });
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                throw std::logic_error("NMS returned a detection that was not in its input");
         }
     }
+
+    // Each class is already ordered by score. Merge the classes the same way
+    // as the old global NMS did, with deterministic tie-breaking matching the
+    // new library (lower source index wins).
+    std::stable_sort(kept.begin(), kept.end(), [](const Kept& a, const Kept& b) {
+        if (a.score != b.score)
+            return a.score > b.score;
+        return a.sourceIndex < b.sourceIndex;
+    });
+
+    std::vector<OBJ> result;
+    result.reserve(kept.size());
+    for (const Kept& item : kept)
+    {
+        result.push_back((*src)[item.sourceIndex]);
+        if (srcIndices != nullptr)
+            srcIndices->push_back(item.sourceIndex);
+    }
+    resRects = std::move(result);
 }

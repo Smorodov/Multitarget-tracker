@@ -277,6 +277,7 @@ for track in tracker.GetTracks():
 - [OpenCV (and contrib)](https://github.com/opencv/opencv)
 - [Vibe](https://github.com/BelBES/VIBE)
 - [Non Maximum Suppression](https://github.com/Nuzhny007/Non-Maximum-Suppression)
+  (the fixed and tested C++17 version is vendored under `thirdparty/nms`)
 - [Ini file parser](https://github.com/benhoyt/inih)
 - [Circular Code](https://github.com/LiorKogan/Circular)
 - RuCLIP (optional, standalone package; TensorRT backend) — object classification in the motion example

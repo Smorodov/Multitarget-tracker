@@ -3,7 +3,6 @@ cmake_minimum_required(VERSION 3.16)
 project(mtracking)
 
 set(main_sources
-             ../mtracking/nms.h
              ../mtracking/defines.h
              ../mtracking/object_types.h)
 
