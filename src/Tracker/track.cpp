@@ -26,9 +26,16 @@ CTrack::CTrack(const CRegion& region,
                track_id_t trackID,
                tracking::FilterGoal filterGoal,
                tracking::LostTrackType externalTrackerForLost,
-               time_point_t currTime)
+               time_point_t currTime,
+               double metricAccelSigma,
+               double metricJerkSigma,
+               double metricPositionSigma,
+               bool metricUseTurnRate,
+               double metricYawAccelSigma)
     :
       m_kalman(kalmanType, useAcceleration, deltaTime, accelNoiseMag),
+      m_metricFilter(useAcceleration, metricAccelSigma, metricJerkSigma, metricPositionSigma,
+                     metricUseTurnRate, metricYawAccelSigma),
       m_lastRegion(region),
       m_predictionRect(region.m_rrect),
       m_predictedRRect(region.m_rrect),
@@ -53,14 +60,16 @@ CTrack::CTrack(const CRegion& region,
 		break;
 	case tracking::FilterGoal::FilterRRect:
 		m_kalman.Update(region.m_rrect, true);
-		break;
+        break;
 	};
+
+    if (region.m_hasLocalCartesian)
+        m_metricFilter.Init(region.m_localCartesian, currTime);
 
     // The trajectory stores object centers (as every later Update() does); the
     // old `+ height/2` shifted the very first point of a non-ReID track to the
     // bottom edge and introduced a kink in the drawn trajectory (roadmap M27).
     m_trace.push_back(m_predictionPoint, m_predictionPoint, currTime);
-    AddMetricPoint(region, currTime);
     ResetLostTime(currTime);
 }
 
@@ -85,9 +94,16 @@ CTrack::CTrack(const CRegion& region,
                track_id_t trackID,
                tracking::FilterGoal filterGoal,
                tracking::LostTrackType externalTrackerForLost,
-               time_point_t currTime)
+               time_point_t currTime,
+               double metricAccelSigma,
+               double metricJerkSigma,
+               double metricPositionSigma,
+               bool metricUseTurnRate,
+               double metricYawAccelSigma)
     :
       m_kalman(kalmanType, useAcceleration, deltaTime, accelNoiseMag),
+      m_metricFilter(useAcceleration, metricAccelSigma, metricJerkSigma, metricPositionSigma,
+                     metricUseTurnRate, metricYawAccelSigma),
       m_lastRegion(region),
       m_predictionRect(region.m_rrect),
       m_predictedRRect(region.m_rrect),
@@ -118,8 +134,11 @@ CTrack::CTrack(const CRegion& region,
 		m_kalman.Update(region.m_rrect, true);
 		break;
 	};
+
+    if (region.m_hasLocalCartesian)
+        m_metricFilter.Init(region.m_localCartesian, currTime);
+
     m_trace.push_back(m_predictionPoint, m_predictionPoint, currTime);
-    AddMetricPoint(region, currTime);
 }
 
 ///
@@ -176,12 +195,21 @@ track_t CTrack::CalcDistJaccard(const CRegion& reg) const
 
 ///
 /// \brief CTrack::CalcDistLocalCartesian
+/// Uses the current metric Kalman prediction when it is fresh, otherwise the
+/// last detected ground point. Both tracks and detections must have valid
+/// local coordinates.
 /// \param reg
 /// \return distance in meters or -1 if local coordinates are not available
 ///
 track_t CTrack::CalcDistLocalCartesian(const CRegion& reg) const
 {
-    if (!m_lastRegion.m_hasLocalCartesian || !reg.m_hasLocalCartesian)
+    if (!reg.m_hasLocalCartesian)
+        return static_cast<track_t>(-1);
+
+    if (m_metricFilter.HasPosition())
+        return static_cast<track_t>(cv::norm(reg.m_localCartesian - m_metricFilter.Position()));
+
+    if (!m_lastRegion.m_hasLocalCartesian)
         return static_cast<track_t>(-1);
 
     return static_cast<track_t>(cv::norm(reg.m_localCartesian - m_lastRegion.m_localCartesian));
@@ -383,6 +411,11 @@ void CTrack::Update(const CRegion& region,
                     double minStaticTime, int maxSpeedForStatic,
                     time_point_t currTime)
 {
+    // The association may already have propagated the metric filter to this
+    // frame (KalmanPredictLocal); repeated calls for the same timestamp are
+    // no-ops. This call keeps direct CTrack users and lost detections correct.
+    m_metricFilter.Predict(currTime);
+
 	//std::cout << "CTrack::Update: dataCorrect = " << dataCorrect << ", m_predictionRect: " << m_predictionRect.center << ", " << m_predictionRect.angle << ", " << m_predictionRect.size << std::endl;
 
     if (dataCorrect)
@@ -429,7 +462,7 @@ void CTrack::Update(const CRegion& region,
         //std::cout << m_lastRegion.m_brect << " - " << region.m_brect << std::endl;
 
         m_lastRegion = region;
-        AddMetricPoint(region, currTime);
+        UpdateMetricFilter(region, currTime);
         m_trace.push_back(m_predictionPoint, region.m_rrect.center, currTime);
 
         CheckStatic(minStaticTime, currFrame, region, maxSpeedForStatic, currTime);
@@ -463,6 +496,8 @@ void CTrack::Update(const CRegion& region,
 {
     // Update the histogram and the current embedding independently: a missing
     // or rejected ReID embedding must not erase the track's appearance history.
+    m_metricFilter.Predict(currTime);
+
     if (!regionEmbedding.m_hist.empty())
         m_regionEmbedding.m_hist = regionEmbedding.m_hist;
 
@@ -502,7 +537,7 @@ void CTrack::Update(const CRegion& region,
         //std::cout << m_lastRegion.m_brect << " - " << region.m_brect << std::endl;
 
         m_lastRegion = region;
-        AddMetricPoint(region, currTime);
+        UpdateMetricFilter(region, currTime);
         m_trace.push_back(m_predictionPoint, m_lastRegion.m_rrect.center, currTime);
 
         CheckStatic(minStaticTime, currFrame, region, maxSpeedForStatic, currTime);
@@ -789,6 +824,33 @@ TrackingObject CTrack::ConstructObject(time_point_t frameTime) const
                           IsStatic() ? cvRound(period.count()) : 0, IsOutOfTheFrame(),
                           m_currType, m_lastRegion.m_confidence, m_kalman.GetVelocity());
     object.m_speedMps = CalcSpeedMps(frameTime);
+
+    if (m_metricFilter.HasPosition())
+    {
+        object.m_hasLocalPosition = true;
+        object.m_positionLocal = m_metricFilter.Position();
+        object.m_positionLocalCov = m_metricFilter.PositionCovariance();
+    }
+    if (m_metricFilter.HasVelocity())
+    {
+        object.m_hasLocalVelocity = true;
+        const cv::Vec2d velocity = m_metricFilter.Velocity();
+        object.m_velocityLocal = cv::Vec2d(velocity[0], velocity[1]);
+        object.m_velocityLocalCov = m_metricFilter.VelocityCovariance();
+    }
+    const bool courseAvailable = object.m_speedMps >= 0.0 && m_metricFilter.HasCourse();
+    if (courseAvailable)
+    {
+        object.m_hasCourse = true;
+        object.m_courseRad = m_metricFilter.CourseRad();
+        object.m_courseVarRad2 = m_metricFilter.CourseVarRad2();
+    }
+    if (courseAvailable && m_metricFilter.HasYawRate())
+    {
+        object.m_hasYawRate = true;
+        object.m_yawRateRadps = m_metricFilter.YawRateRadps();
+        object.m_yawRateVarRadps2 = m_metricFilter.YawRateVarRadps2();
+    }
     return object;
 }
 
@@ -821,94 +883,30 @@ void CTrack::ResetLostTime(time_point_t currTime)
 }
 
 ///
-/// \brief CTrack::AddMetricPoint
-/// Store the local ENU position of the detection for the speed estimation.
-/// Only correct detections are stored, so the prediction of a lost track
-/// cannot affect the speed.
-/// \param region
-/// \param currTime
-///
-void CTrack::AddMetricPoint(const CRegion& region, time_point_t currTime)
-{
-    if (!region.m_hasLocalCartesian)
-        return;
-
-    TrimMetricTrace(currTime);
-
-    m_metricTrace.push_back({ region.m_localCartesian, currTime });
-}
-
-///
-/// \brief CTrack::TrimMetricTrace
-/// \param currTime
-///
-void CTrack::TrimMetricTrace(time_point_t currTime)
-{
-    while (!m_metricTrace.empty())
-    {
-        std::chrono::duration<double> period = currTime - m_metricTrace.front().m_time;
-        if (period.count() > m_speedWindowSeconds)
-            m_metricTrace.pop_front();
-        else
-            break;
-    }
-}
-
-///
 /// \brief CTrack::CalcSpeedMps
-/// Least-squares fit of x(t) and y(t) over the recent metric positions.
+/// Magnitude of the metric Kalman filter velocity. The same age, sample-count
+/// and observation-period gates as before keep a stale or barely initialised
+/// filter from producing a confident speed.
 /// \param currTime
 /// \return speed in m/s or -1 if there is not enough recent data
 ///
 double CTrack::CalcSpeedMps(time_point_t currTime) const
 {
-    if (m_metricTrace.size() < m_minSpeedPoints)
+    if (!m_metricFilter.HasVelocity() ||
+        m_metricFilter.MeasurementCount() < m_minSpeedPoints)
         return -1.0;
 
-    std::chrono::duration<double> age = currTime - m_metricTrace.back().m_time;
-    if (age.count() > m_speedTimeoutSeconds)
+    const std::chrono::duration<double> age = currTime - m_metricFilter.LastMeasurementTime();
+    if (age.count() < 0.0 || age.count() > m_speedTimeoutSeconds)
         return -1.0;
 
-    const time_point_t& firstTime = m_metricTrace.front().m_time;
-    const double period = std::chrono::duration<double>(m_metricTrace.back().m_time - firstTime).count();
+    const double period = std::chrono::duration<double>(
+        m_metricFilter.LastMeasurementTime() - m_metricFilter.FirstMeasurementTime()).count();
     if (period < m_minSpeedPeriodSeconds)
         return -1.0;
 
-    double sumTime = 0.0;
-    double sumX = 0.0;
-    double sumY = 0.0;
-
-    for (const auto& point : m_metricTrace)
-    {
-        sumTime += std::chrono::duration<double>(point.m_time - firstTime).count();
-        sumX += point.m_position.x;
-        sumY += point.m_position.y;
-    }
-
-    const double count = static_cast<double>(m_metricTrace.size());
-    const double meanTime = sumTime / count;
-    const double meanX = sumX / count;
-    const double meanY = sumY / count;
-
-    double timeVariance = 0.0;
-    double timeX = 0.0;
-    double timeY = 0.0;
-
-    for (const auto& point : m_metricTrace)
-    {
-        const double t = std::chrono::duration<double>(point.m_time - firstTime).count();
-        const double dt = t - meanTime;
-        timeVariance += dt * dt;
-        timeX += dt * (point.m_position.x - meanX);
-        timeY += dt * (point.m_position.y - meanY);
-    }
-
-    if (timeVariance < 1e-9)
-        return -1.0;
-
-    const double vx = timeX / timeVariance;
-    const double vy = timeY / timeVariance;
-    return std::sqrt(vx * vx + vy * vy);
+    const cv::Vec2d velocity = m_metricFilter.Velocity();
+    return std::hypot(velocity[0], velocity[1]);
 }
 
 ///
@@ -943,6 +941,41 @@ void CTrack::KalmanPredictRect()
 void CTrack::KalmanPredictPoint()
 {
     m_kalman.GetPointPrediction();
+}
+
+///
+/// \brief CTrack::KalmanPredictLocal
+/// \param frameTime
+///
+void CTrack::KalmanPredictLocal(time_point_t frameTime)
+{
+    m_metricFilter.Predict(frameTime);
+}
+
+///
+/// \brief CTrack::UpdateMetricFilter
+/// Correct the metric filter with a detection ground point. A gap longer than
+/// the speed timeout resets the filter velocity instead of trying to correct
+/// an old prediction across the whole gap.
+/// \param region
+/// \param currTime
+///
+void CTrack::UpdateMetricFilter(const CRegion& region, time_point_t currTime)
+{
+    if (!region.m_hasLocalCartesian)
+        return;
+
+    if (m_metricFilter.IsInitialized())
+    {
+        const std::chrono::duration<double> age = currTime - m_metricFilter.LastMeasurementTime();
+        if (age.count() > m_speedTimeoutSeconds)
+        {
+            m_metricFilter.Init(region.m_localCartesian, currTime);
+            return;
+        }
+    }
+
+    m_metricFilter.Correct(region.m_localCartesian, currTime);
 }
 
 ///

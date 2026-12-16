@@ -50,7 +50,7 @@ private:
     std::vector<RegionEmbedding> m_regionEmbeddings;
 
     void InitReIdModels();
-    void CreateDistaceMatrix(const regions_t& regions, const std::vector<RegionEmbedding>& regionEmbeddings, distMatrix_t& costMatrix, track_t maxPossibleCost, track_t& maxCost, bool useLocalCartesian);
+    void CreateDistaceMatrix(const regions_t& regions, const std::vector<RegionEmbedding>& regionEmbeddings, distMatrix_t& costMatrix, track_t maxPossibleCost, track_t& maxCost, bool useLocalCartesian, time_point_t frameTime);
     void UpdateTrackingState(const regions_t& regions, cv::UMat currFrame, time_point_t frameTime, bool useLocalCartesian);
     void CalcEmbeddins(std::vector<RegionEmbedding>& regionEmbeddings, const regions_t& regions, cv::UMat currFrame);
 
@@ -348,7 +348,7 @@ void CTracker::UpdateTrackingState(const regions_t& regions,
                 ? static_cast<track_t>(1000000.0) // 1000 km
                 : std::max(static_cast<track_t>(1.), static_cast<track_t>(currFrame.cols * currFrame.rows));
         track_t maxCost = 0;
-        CreateDistaceMatrix(regions, regionEmbeddings, costMatrix, maxPossibleCost, maxCost, useLocalCartesian);
+        CreateDistaceMatrix(regions, regionEmbeddings, costMatrix, maxPossibleCost, maxCost, useLocalCartesian, frameTime);
 #if DRAW_DBG_ASSIGNMENT
         std::cout << "CTracker::UpdateTrackingState: maxPossibleCost = " << maxPossibleCost << ", maxCost = " << maxCost << std::endl;
         std::cout << "costMatrix: " << cv::Mat_<track_t>(rowsRegions, colsTracks, costMatrix.data()) << std::endl;
@@ -505,7 +505,12 @@ void CTracker::UpdateTrackingState(const regions_t& regions,
                                                     m_nextTrackID,
                                                     m_settings.m_filterGoal,
                                                     m_settings.m_lostTrackType,
-                                                    frameTime);
+                                                    frameTime,
+                                                    m_settings.m_metricAccelSigma,
+                                                    m_settings.m_metricJerkSigma,
+                                                    m_settings.m_metricPositionSigma,
+                                                    m_settings.m_metricUseTurnRate,
+                                                    m_settings.m_metricYawAccelSigma);
             }
             else
             {
@@ -518,7 +523,12 @@ void CTracker::UpdateTrackingState(const regions_t& regions,
                                                     m_nextTrackID,
                                                     m_settings.m_filterGoal,
                                                     m_settings.m_lostTrackType,
-                                                    frameTime);
+                                                    frameTime,
+                                                    m_settings.m_metricAccelSigma,
+                                                    m_settings.m_metricJerkSigma,
+                                                    m_settings.m_metricPositionSigma,
+                                                    m_settings.m_metricUseTurnRate,
+                                                    m_settings.m_metricYawAccelSigma);
             }
             newTrack->SetAppearanceParams(
                 static_cast<size_t>(std::max(1, m_settings.m_reidSettings.m_gallerySize)),
@@ -587,7 +597,8 @@ void CTracker::CreateDistaceMatrix(const regions_t& regions,
                                    distMatrix_t& costMatrix,
                                    track_t maxPossibleCost,
                                    track_t& maxCost,
-                                   bool useLocalCartesian)
+                                   bool useLocalCartesian,
+                                   time_point_t frameTime)
 {
     const size_t colsTracks = m_tracks.size();	// Tracking objects
     maxCost = 0;
@@ -595,6 +606,10 @@ void CTracker::CreateDistaceMatrix(const regions_t& regions,
     for (size_t i = 0; i < colsTracks; ++i)
     {
         const auto& track = m_tracks[i];
+
+        // Predict both the image-space rectangle and the metric ground point.
+        // The metric prediction is used by DistLocalCartesian below.
+        track->KalmanPredictLocal(frameTime);
 
         // call kalman prediction fist
 		if (track->GetFilterGoal() == tracking::FilterGoal::FilterRect ||

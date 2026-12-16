@@ -73,6 +73,26 @@ struct TrackerSettings : public DetectorSettings
     track_t m_distThresLocalCartesian = 10.0f;
 
     ///
+    /// \brief Metric ground-point Kalman filter noise.
+    /// Standard deviations: measured ground point (m), white acceleration
+    /// (m/s^2, CV model) and white jerk (m/s^3, CA model). They are separate
+    /// from the pixel-space m_accelNoiseMag because the units differ.
+    ///
+    track_t m_metricPositionSigma = 0.5f;
+    track_t m_metricAccelSigma = 2.0f;
+    track_t m_metricJerkSigma = 1.0f;
+
+    ///
+    /// \brief Optional CTRV metric model.
+    /// When enabled, the metric filter uses the turn-rate model (constant speed
+    /// and yaw rate instead of the linear CV/CA model) and exposes the yaw
+    /// rate. m_metricYawAccelSigma is the white yaw-acceleration noise,
+    /// rad/s^2. The pixel-space filter is not affected.
+    ///
+    bool m_metricUseTurnRate = false;
+    track_t m_metricYawAccelSigma = 0.3f;
+
+    ///
     /// \brief m_minAreaRadius
     /// Minimal area radius in pixels for objects centers
     ///

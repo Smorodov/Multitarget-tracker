@@ -20,6 +20,22 @@
 - `src/util/Draw.h` (track box / trajectory / label drawing) and
   `src/util/CommandLine.h` (capture/playback CLI keys) shared by the `example`
   and `async_detector` apps (roadmap M45).
+- Metric ground-point Kalman filter (`MetricKalmanFilter`). When detections
+  carry calibrated local ENU coordinates, `CTrack` keeps a second, metric
+  filter (CV: `[x, y, vx, vy]`; CA: adds `[ax, ay]`) and exposes
+  `TrackingObject::m_positionLocal`, `m_velocityLocal` and their 2×2
+  covariances through `m_hasLocalPosition` / `m_hasLocalVelocity`. The
+  `DistLocalCartesian` cost now uses the predicted ground point, and the
+  `python_bind` bindings expose the new fields.
+- `TrackerSettings` fields `metricPositionSigma`, `metricAccelSigma` and
+  `metricJerkSigma` (INI: `metric_pos_sigma`, `metric_accel_sigma`,
+  `metric_jerk_sigma`) configure the metric filter.
+- Optional metric CTRV model (`metric_turn_rate_model`, `metric_yaw_accel_sigma`):
+  a 5-state EKF `[x, y, vx, vy, yaw_rate]` in local ENU. It estimates the
+  yaw rate and provides `TrackingObject::m_yawRateRadps` /
+  `m_yawRateVarRadps2`; the course `m_courseRad` is now also available for
+  CV/CA (when the metric speed exceeds 1 m/s). Python bindings and
+  `pymtracking.pyi` expose the new fields.
 
 ### Changed
 
@@ -40,6 +56,11 @@
   `m_lastRobust` must use the return value of `IsRobust`.
 - `GetTrajectory()` now rounds explicitly (`cvRound`) instead of relying on
   truncating float-to-int conversion (roadmap M43).
+- `TrackingObject::m_speedMps` is now the magnitude of the metric Kalman
+  filter velocity instead of the previous least-squares fit over a 1.5 s
+  metric window. The scalar keeps its units (m/s) and availability gates
+  (at least three measurements, 0.3 s observation period, 0.5 s timeout).
+  The image-space `m_velocity` and its filter are unchanged.
 - NMS now uses the fixed and tested C++17 implementation from
   `thirdparty/nms` (`nms::nms`) with safe double-precision IoU geometry,
   explicit input validation and deterministic score/tie ordering.

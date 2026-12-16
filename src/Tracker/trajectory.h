@@ -244,6 +244,27 @@ struct TrackingObject
 	cv::RotatedRect m_rrect;           // Coordinates
 	cv::Vec<track_t, 2> m_velocity;    // displacement per filter step (dt units), not pixels/sec
 	double m_speedMps = -1.0;          // speed in the local ENU plane, m/s; -1 if unknown
+
+	// Metric ground-point Kalman state (local ENU, metres). The position and
+	// velocity covariances are 2x2 matrices in (East, North) axes. They reflect
+	// the filter covariance for the supplied homography; calibration and
+	// homography bias are not included.
+	bool m_hasLocalPosition = false;
+	cv::Point2d m_positionLocal{ 0.0, 0.0 };
+	cv::Matx22d m_positionLocalCov = cv::Matx22d::zeros();
+	bool m_hasLocalVelocity = false;
+	cv::Vec2d m_velocityLocal{ 0.0, 0.0 };
+	cv::Matx22d m_velocityLocalCov = cv::Matx22d::zeros();
+
+	// Motion direction and, for the CTRV model, the yaw rate. The course is
+	// undefined at low speed and is exposed only when m_hasCourse is true.
+	bool m_hasCourse = false;
+	double m_courseRad = 0.0;
+	double m_courseVarRad2 = 0.0;
+	bool m_hasYawRate = false;
+	double m_yawRateRadps = 0.0;
+	double m_yawRateVarRadps2 = 0.0;
+
 	objtype_t m_type = bad_type;       // Objects type name or empty value
 	float m_confidence = -1;           // From Detector with score (YOLO or SSD)
 	bool m_isStatic = false;           // Object is abandoned
@@ -275,6 +296,18 @@ struct TrackingObject
 		m_rrect = track.m_rrect;
 		m_velocity = track.m_velocity;
 		m_speedMps = track.m_speedMps;
+		m_hasLocalPosition = track.m_hasLocalPosition;
+		m_positionLocal = track.m_positionLocal;
+		m_positionLocalCov = track.m_positionLocalCov;
+		m_hasLocalVelocity = track.m_hasLocalVelocity;
+		m_velocityLocal = track.m_velocityLocal;
+		m_velocityLocalCov = track.m_velocityLocalCov;
+		m_hasCourse = track.m_hasCourse;
+		m_courseRad = track.m_courseRad;
+		m_courseVarRad2 = track.m_courseVarRad2;
+		m_hasYawRate = track.m_hasYawRate;
+		m_yawRateRadps = track.m_yawRateRadps;
+		m_yawRateVarRadps2 = track.m_yawRateVarRadps2;
 		m_type = track.m_type;
 		m_confidence = track.m_confidence;
 		m_isStatic = track.m_isStatic;

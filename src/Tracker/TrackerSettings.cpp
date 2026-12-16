@@ -241,6 +241,11 @@ bool ParseTrackerSettings(const std::string& settingsFile, TrackerSettings& trac
         trackerSettings.m_accelNoiseMag = static_cast<track_t>(reader.GetReal("tracking", "accel_noise", 0.2)); // Accel noise magnitude for Kalman filter
         trackerSettings.m_distThres = static_cast<track_t>(reader.GetReal("tracking", "dist_thresh", 0.8));     // Distance threshold between region and object on two frames
         trackerSettings.m_distThresLocalCartesian = static_cast<track_t>(reader.GetReal("tracking", "local_cartesian_dist_thresh", 10.0)); // Same threshold in meters for DistLocalCartesian
+        trackerSettings.m_metricPositionSigma = static_cast<track_t>(reader.GetReal("tracking", "metric_pos_sigma", 0.5));
+        trackerSettings.m_metricAccelSigma = static_cast<track_t>(reader.GetReal("tracking", "metric_accel_sigma", 2.0));
+        trackerSettings.m_metricJerkSigma = static_cast<track_t>(reader.GetReal("tracking", "metric_jerk_sigma", 1.0));
+        trackerSettings.m_metricUseTurnRate = reader.GetInteger("tracking", "metric_turn_rate_model", 0) != 0;
+        trackerSettings.m_metricYawAccelSigma = static_cast<track_t>(reader.GetReal("tracking", "metric_yaw_accel_sigma", 0.3));
         trackerSettings.m_minAreaRadiusPix = static_cast<track_t>(reader.GetReal("tracking", "min_area_radius_pix", -1.));
         trackerSettings.m_minAreaRadiusK = static_cast<track_t>(reader.GetReal("tracking", "min_area_radius_k", 0.8));
         trackerSettings.m_maximumAllowedLostTime = reader.GetReal("tracking", "max_lost_time", 1.);         // Maximum lost time in seconds
