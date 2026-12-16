@@ -7,6 +7,7 @@
 
 ## Latest Features
 
+- Metric ground-point Kalman filter (local ENU): `TrackingObject` exposes the metric velocity vector, course, optional yaw rate and 2x2 position/velocity covariances, and `DistLocalCartesian` matches against the metric prediction (`[tracking] metric_*_sigma`, optional CTRV model)
 - VSR (video super-resolution) + closed-set classifier track post-processing: refine classes and filter false positives after ByteTrack (demo pipeline, `-DUSE_VSR=ON`, see the section below)
 - Add geographiclib for vehicles speed estimation [geographiclib/geographiclib](https://github.com/geographiclib/geographiclib)
 - Add YOLOE detection support [THU-MIG/yoloe](https://github.com/THU-MIG/yoloe)
@@ -105,12 +106,14 @@ For solving assignment problems:
   - Center distance (`tracking::DistCenters`)
   - Bounding box distance (`tracking::DistRects`)
   - Jaccard/IoU similarity (`tracking::DistJaccard`)
+  - Ground-plane distance in local ENU metres (`tracking::DistLocalCartesian`)
 
 #### 3. Trajectory Smoothing
 - Kalman filters: Linear (`tracking::KalmanLinear`), Unscented (`tracking::KalmanUnscented`) and augmented Unscented (`tracking::KalmanAugmentedUnscented`)
 - State models: Constant velocity and constant acceleration (for all tracking modes)
 - Tracking modes: Position-only (`tracking::FilterCenter`), position+size (`tracking::FilterRect`) and rotated rectangle (`tracking::FilterRRect`)
-- Velocity: `TrackingObject::m_velocity` is the displacement per filter step (`delta_time`), not pixels/sec; `m_speedMps` is the metric speed in m/s (when local coordinates are available)
+- Velocity: `TrackingObject::m_velocity` is the image-space displacement per filter step (`delta_time`), not pixels/sec. When detections carry local ENU coordinates, a separate metric Kalman filter (`MetricKalmanFilter`, `UniversalTracker` only) tracks the ground point in metres and produces `m_speedMps`, `m_velocityLocal` (vx, vy), `m_courseRad` and the 2x2 covariance matrices `m_positionLocalCov` / `m_velocityLocalCov`; the same filter predicts the ground point used by `DistLocalCartesian` association. With `metric_turn_rate_model = 1` the filter uses CTRV (constant speed and yaw rate) and additionally produces `m_yawRateRadps` / `m_yawRateVarRadps2`.
+- Metric filter configuration: `[tracking] metric_pos_sigma`, `metric_accel_sigma`, `metric_jerk_sigma` (metres, m/s² and m/s³), plus `metric_turn_rate_model` and `metric_yaw_accel_sigma` (rad/s²) for CTRV. The CV/CA variants are linear, CTRV is an EKF; `kalman_type` still selects the filter for the image-space box.
 - Specialized features: Abandoned object detection, line intersection counting
 
 #### 4. Visual Search

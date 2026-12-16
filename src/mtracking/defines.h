@@ -196,7 +196,7 @@ public:
     cv::Mat m_boxMask;
 
     ///
-    /// \brief Local plane (ENU) coordinates of the region center in meters.
+    /// \brief Local plane (ENU) coordinates of the ground contact point in meters.
     /// x = East, y = North. Filled by the application (not by the detector).
     ///
     cv::Point2d m_localCartesian{ 0.0, 0.0 };

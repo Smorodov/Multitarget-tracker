@@ -6,7 +6,7 @@ data in both directions: a returned array never aliases C++-owned memory,
 and an array passed to a method does not need to outlive the call.
 """
 
-from typing import ClassVar, List, Sequence, Tuple
+from typing import ClassVar, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -48,12 +48,25 @@ class CvRRect:
 
 
 class CRegion:
-    """A detection region: bounding rect, optional type and confidence."""
+    """A detection region: bounding rect, type, confidence and local ENU point."""
 
     brect: CvRect
     type: int
     confidence: float
     def __init__(self, rect: CvRect = ...) -> None: ...
+    def SetLocalCartesian(self, east: float, north: float) -> None:
+        """Set the calibrated ground point in the local ENU plane (metres)."""
+        ...
+
+    @property
+    def hasLocalCartesian(self) -> bool:
+        """True when a local ENU ground point is set."""
+        ...
+
+    @property
+    def localCartesian(self) -> Optional[Tuple[float, float]]:
+        """Local ENU ground point (east, north) in metres, or None."""
+        ...
 
 
 class TrackingObject:
@@ -97,7 +110,67 @@ class TrackingObject:
 
     @property
     def velocity(self) -> Tuple[float, float]:
-        """Velocity as (vx, vy) in pixels per second."""
+        """Image-space velocity as (vx, vy) in pixels per filter step."""
+        ...
+
+    @property
+    def hasLocalPosition(self) -> bool:
+        """True when the metric Kalman filter has a ground-point estimate."""
+        ...
+
+    @property
+    def positionLocal(self) -> Optional[Tuple[float, float]]:
+        """Metric ground point (east, north) in metres, or None."""
+        ...
+
+    @property
+    def positionLocalCov(self) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        """2x2 position covariance in the local ENU plane, (m^2), or None."""
+        ...
+
+    @property
+    def hasLocalVelocity(self) -> bool:
+        """True when the metric Kalman filter has a velocity estimate."""
+        ...
+
+    @property
+    def velocityLocal(self) -> Optional[Tuple[float, float]]:
+        """Metric velocity vector (east, north) in m/s, or None."""
+        ...
+
+    @property
+    def velocityLocalCov(self) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        """2x2 velocity covariance in the local ENU plane, ((m/s)^2), or None."""
+        ...
+
+    @property
+    def hasCourse(self) -> bool:
+        """True when the direction of motion is observable."""
+        ...
+
+    @property
+    def courseRad(self) -> Optional[float]:
+        """Course over ground in radians (direction of the metric velocity vector), or None."""
+        ...
+
+    @property
+    def courseVarRad2(self) -> Optional[float]:
+        """Course variance in rad^2, or None."""
+        ...
+
+    @property
+    def hasYawRate(self) -> bool:
+        """True when the metric CTRV model is enabled and a yaw rate is available."""
+        ...
+
+    @property
+    def yawRateRadps(self) -> Optional[float]:
+        """Estimated yaw rate in rad/s, or None."""
+        ...
+
+    @property
+    def yawRateVarRadps2(self) -> Optional[float]:
+        """Yaw-rate variance in (rad/s)^2, or None."""
         ...
 
 
@@ -113,6 +186,11 @@ class TrackerSettings:
     useAcceleration: bool
     distThres: float
     distThresLocalCartesian: float
+    metricPositionSigma: float
+    metricAccelSigma: float
+    metricJerkSigma: float
+    metricUseTurnRate: bool
+    metricYawAccelSigma: float
     minAreaRadiusPix: float
     minAreaRadiusK: float
     maximumAllowedLostTime: float

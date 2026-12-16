@@ -13,6 +13,7 @@
 #include "trajectory.h"
 #include "object_types.h"
 #include "Kalman.h"
+#include "MetricKalmanFilter.h"
 
 ///
 /// \brief The RegionEmbedding struct
@@ -43,7 +44,12 @@ public:
            track_id_t trackID,
            tracking::FilterGoal filterGoal,
            tracking::LostTrackType externalTrackerForLost,
-           time_point_t currTime);
+           time_point_t currTime,
+           double metricAccelSigma = 2.0,
+           double metricJerkSigma = 1.0,
+           double metricPositionSigma = 0.5,
+           bool metricUseTurnRate = false,
+           double metricYawAccelSigma = 0.3);
 
     CTrack(const CRegion& region,
            const RegionEmbedding& regionEmbedding,
@@ -54,7 +60,12 @@ public:
            track_id_t trackID,
            tracking::FilterGoal filterGoal,
            tracking::LostTrackType externalTrackerForLost,
-           time_point_t currTime);
+           time_point_t currTime,
+           double metricAccelSigma = 2.0,
+           double metricJerkSigma = 1.0,
+           double metricPositionSigma = 0.5,
+           bool metricUseTurnRate = false,
+           double metricYawAccelSigma = 0.3);
 
     ///
     /// \brief CalcDistCenter
@@ -156,8 +167,17 @@ public:
     void KalmanPredictRect();
     void KalmanPredictPoint();
 
+    ///
+    /// \brief KalmanPredictLocal
+    /// Propagate the metric ground-point filter to the current frame. Called
+    /// before data association, so the metric prediction can be used for the
+    /// DistLocalCartesian cost instead of the last detected position.
+    ///
+    void KalmanPredictLocal(time_point_t frameTime);
+
 private:
     TKalmanFilter m_kalman;
+    MetricKalmanFilter m_metricFilter;
     CRegion m_lastRegion;
     Trace m_trace;
     cv::RotatedRect m_predictionRect;
@@ -166,20 +186,9 @@ private:
     cv::RotatedRect m_predictedRRect;
     Point_t m_predictionPoint;
 
-    struct MetricTracePoint
-    {
-        cv::Point2d m_position;
-        time_point_t m_time;
-    };
-    std::deque<MetricTracePoint> m_metricTrace;
-
-    static constexpr double m_speedWindowSeconds = 1.5;
     static constexpr double m_minSpeedPeriodSeconds = 0.3;
     static constexpr double m_speedTimeoutSeconds = 0.5;
     static constexpr size_t m_minSpeedPoints = 3;
-
-    void AddMetricPoint(const CRegion& region, time_point_t currTime);
-    void TrimMetricTrace(time_point_t currTime);
 
     track_id_t m_trackID;
     time_point_t m_lastDetectionTime;
@@ -196,6 +205,7 @@ private:
 
     ///
     void RectUpdate(const CRegion& region, bool dataCorrect, cv::UMat currFrame);
+    void UpdateMetricFilter(const CRegion& region, time_point_t currTime);
 
     ///
     void CreateExternalTracker(int channels);

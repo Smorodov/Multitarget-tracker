@@ -10,6 +10,7 @@ set(tracker_sources
              BaseTracker.cpp
              track.cpp
              Kalman.cpp
+             MetricKalmanFilter.cpp
              TrackerSettings.cpp
              ShortPathCalculator.cpp
              HungarianAlg/HungarianAlg.cpp
@@ -25,6 +26,7 @@ set(tracker_headers
              track.h
              trajectory.h
              Kalman.h
+             MetricKalmanFilter.h
              TrackerSettings.h
              HungarianAlg/HungarianAlg.h
              LAPJV_algorithm/lap.h

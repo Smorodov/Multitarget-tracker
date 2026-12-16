@@ -196,11 +196,11 @@ classDiagram
     }
     class CTrack {
         -TKalmanFilter m_kalman
+        -MetricKalmanFilter m_metricFilter
         -CRegion m_lastRegion
         -Trace m_trace
         -RotatedRect m_predictionRect
         -Point_t m_predictionPoint
-        -deque~MetricTracePoint~ m_metricTrace
         -track_id_t m_trackID
         -bool m_isStatic
         -bool m_outOfTheFrame
@@ -214,6 +214,18 @@ classDiagram
         +RotatedRect m_rrect
         +Vec2 m_velocity
         +double m_speedMps
+        +bool m_hasLocalPosition
+        +Point2d m_positionLocal
+        +Matx22d m_positionLocalCov
+        +bool m_hasLocalVelocity
+        +Vec2d m_velocityLocal
+        +Matx22d m_velocityLocalCov
+        +bool m_hasCourse
+        +double m_courseRad
+        +double m_courseVarRad2
+        +bool m_hasYawRate
+        +double m_yawRateRadps
+        +double m_yawRateVarRadps2
         +objtype_t m_type
         +float m_confidence
         +bool m_isStatic
@@ -240,10 +252,11 @@ classDiagram
   согласуют их (`B2RRect`/`R2BRect`), размеры принудительно ≥ 1 только для
   `m_rrect` в части конструкторов. `m_boxMask` — маска сегментации (заполняется
   DNN-детекторами: OpenCV DNN и TensorRT), `m_localCartesian` — координаты
-  центра (в метрах ENU) для геопривязки, заполняются приложением.
+  точки контакта с дорогой (в метрах ENU) для геопривязки, заполняются
+  приложением.
 * **`CTrack`** (`src/Tracker/track.h`) — внутренняя цель: фильтр, последний
   регион, траектория, тип с «сглаживанием» (`m_currType`/`m_lastType`),
-  ReID-эмбеддинг/гистограмма, метрическая траектория для скорости, флаг
+  ReID-эмбеддинг/гистограмма, метрический фильтр точки на земле, флаг
   статичности, внешний визуальный трекер.
 * **`Trace`/`TrajectoryPoint`** (`src/Tracker/trajectory.h`) — история
   предсказанных (и, для части точек, «сырых») позиций с временем кадра.
@@ -251,8 +264,10 @@ classDiagram
   `Trace` (например, в `TrackingObject` из `GetTracks`) — это O(1), а первая
   модификация клонирует данные, поэтому уже выданный снимок остаётся
   неизменяемым (roadmap M3).
-* **`TrackingObject`** — публичный снимок трека: прямоугольник, скорость,
-  траектория, тип, уверенность, статичность, «вышел за кадр», `speedMps`.
+* **`TrackingObject`** — публичный снимок трека: прямоугольник, пиксельная
+  скорость `m_velocity`, метрическая скорость `m_speedMps`, метрическая
+  позиция/скорость с 2×2 ковариациями, курс и (в CTRV) угловая скорость с
+  дисперсиями, траектория, тип, уверенность, статичность, «вышел за кадр».
   Метод `IsRobust()` — чистая эвристика «показывать ли трек» (длина
   траектории, доля реальных детекций, соотношение сторон); он ничего не
   кэширует, поэтому его можно безопасно вызывать из разных потоков для
@@ -311,14 +326,17 @@ class BaseTracker {
    модели и считаются одним батчем на модель; на CPU действует бюджет
    (`cpu_max_objects`/`cpu_interval`), а в трек добавляется только качественный
    эмбеддинг.
-2. для каждого трека: KalmanPredictPoint()/KalmanPredictRect()
+2. для каждого трека: KalmanPredictLocal() (метрический фильтр),
+   затем KalmanPredictPoint()/KalmanPredictRect() (пиксельная рамка)
 3. CreateDistaceMatrix: cost[track][region] = сумма взвешенных метрик
 4. ShortPathCalculator::Solve -> assignmentT2R
 5. отбросить пары с cost > distThres
 6. удалить треки: потеряны дольше max_lost_time | вышли за кадр | статический таймаут
 7. для непривязанных регионов создать новые CTrack
-8. для назначенных треков: Kalman correct, обновление lastRegion/траектории/статики
-   (OpenMP parallel for), для остальных — только предсказание
+8. для назначенных треков: Kalman correct пиксельного фильтра и, если у
+   детекции есть локальные координаты, коррекция метрического фильтра;
+   обновление lastRegion/траектории/статики (OpenMP parallel for), для
+   остальных — только предсказание
 ```
 
 Выход — `GetTracks` конструирует `TrackingObject` из каждого `CTrack`
@@ -343,7 +361,7 @@ class BaseTracker {
 | `DistHist` | `cv::compareHist(BHATTACHARYYA)` | ROI пересекается с кадром; при отсутствии/несовпадении гистограмм расстояние = 1 |
 | `DistFeatureCos` | косинус ReID-эмбеддингов | ROI клэмпится к кадру; сравниваются только эмбеддинги одной модели |
 | `DistMahalanobis` | `cv::Mahalanobis` | S = H·P·Hᵀ + R; для UKF/AUKF — через матрицу селекции H |
-| `DistLocalCartesian` | евклид в ENU, метры | порог `m_distThresLocalCartesian` |
+| `DistLocalCartesian` | евклид в ENU, метры | порог `m_distThresLocalCartesian`; для инициализированного трека — расстояние до метрического предсказания |
 
 Дополнительно проверяется совместимость типов (`CheckType` + `m_nearTypes`):
 несовместимая пара получает `maxPossibleCost`.
@@ -426,9 +444,9 @@ ReID реализован в `src/Tracker/EmbeddingsCalculator.hpp` и
 `Update` вызывается раз в кадр, а fps в модель не входит. Поэтому
 `TrackingObject::m_velocity` — приращение за шаг фильтра (пиксели/шаг), а не
 пиксели/сек; метрическая скорость — отдельное поле `m_speedMps` (ENU, м/с),
-которое считается по времени кадров (`CTrack::CalcSpeedMps`). Для линейной
-CV-модели есть «inertia correction»: `m_deltaTime` адаптивно меняется в
-диапазоне `[dt, 2*dt]` в зависимости от невязки.
+которое берётся из метрического фильтра (`CTrack::CalcSpeedMps`). Для
+линейной CV-модели есть «inertia correction»: `m_deltaTime` адаптивно
+меняется в диапазоне `[dt, 2*dt]` в зависимости от невязки.
 
 **Угол.** `cv::RotatedRect::angle` неориентированный (период 180°). Состояние
 фильтра хранит угол непрерывно; измерение разворачивается на кратные 180° к
@@ -447,6 +465,58 @@ bbox-трекер даёт только центр: размер и угол б�
 **Mahalanobis.** `DistMahalanobis` использует инновационную ковариацию
 `S = H·P·Hᵀ + R`; для линейного фильтра — напрямую, для UKF/AUKF — через
 матрицу селекции `H` и `getState()/getErrorCov()/getMeasurementNoiseCov()`.
+
+#### 6.5.1 Метрический фильтр точки на земле
+
+`MetricKalmanFilter` (`src/Tracker/MetricKalmanFilter.*`) — отдельный
+фильтр в локальной плоскости ENU (CV/CA линейны, CTRV — EKF). Он не заменяет
+пиксельный `TKalmanFilter`:
+пиксельный фильтр по-прежнему нужен для предсказания и отрисовки рамки, а
+метрический отвечает за движение точки контакта с дорогой. Он подключён к
+`CTrack` (`UniversalTracker`); `BYTETracker` локальные координаты не
+использует.
+
+* Вход — `CRegion::m_localCartesian` (East, North, метры), который заполняет
+  приложение после гомографии (например, `CarsCounting`).
+* Состояние: `[x, y, vx, vy]` для CV или `[x, y, vx, vy, ax, ay]` для CA.
+  Модель выбирается тем же `use_aceleration`, что и для пиксельного фильтра.
+  При `metric_turn_rate_model = 1` вместо этого используется CTRV:
+  `[x, y, vx, vy, yaw_rate]`, скорость постоянна по модулю, а вектор скорости
+  вращается с угловой скоростью. Это EKF по положениям `(x, y)`; ускорение в
+  CTRV не оценивается.
+* Переход выполняется по фактическому времени кадра, а не по `delta_time`.
+  Шум процесса задаётся стандартными отклонениями из `[tracking]`:
+  `metric_accel_sigma` (м/с², CV), `metric_jerk_sigma` (м/с³, CA), шум
+  измерения — `metric_pos_sigma` (м). Для CTRV дополнительно используется
+  `metric_yaw_accel_sigma` (рад/с²). Начальные скорость и ускорение равны
+  нулю с широкой ковариацией; в CTRV начальная угловая скорость также
+  нулевая с широкой ковариацией.
+* `KalmanPredictLocal` вызывается до построения матрицы стоимостей, и
+  `CalcDistLocalCartesian` считает расстояние до предсказанной метрической
+  позиции (если фильтр ещё не инициализирован — до последней детекции с
+  локальными координатами). Сама метрическая скорость выдаётся только после
+  трёх измерений за период не менее 0,3 с и при возрасте последнего измерения
+  не более 0,5 с.
+  Если локальные координаты пропали более чем на 0,5 с, первое новое
+  измерение переинициализирует фильтр (скорость снова требует прогрева), а не
+  корректирует старый прогноз через длинный разрыв.
+* Наружу выдаются `m_positionLocal`, `m_velocityLocal` и ковариации
+  `m_positionLocalCov`/`m_velocityLocalCov` (2×2, оси East/North). Флаги
+  `m_hasLocalPosition`/`m_hasLocalVelocity` показывают, что оценка есть.
+  Ковариация — это ковариация фильтра при заданном шуме; ошибка калибровки и
+  гомографии в неё не входит.
+* Курс `m_courseRad` — направление фильтрованного вектора скорости,
+  `atan2(vy, vx)`, в радианах; он доступен и для CV/CA. При скорости ниже
+  1 м/с курс не определён и `m_hasCourse == false`. Угловая скорость
+  `m_yawRateRadps` выдаётся только в режиме CTRV (`m_hasYawRate`), знак —
+  против часовой стрелки в ENU. Курс и угловая скорость публикуются только
+  вместе с доступной метрической скоростью (те же 3 измерения и 0,3 с). Для
+  обоих полей выдаются дисперсии.
+* `m_speedMps` — длина `m_velocityLocal`; отдельного МНК по окну больше нет.
+  Пиксельный `m_velocity` и пиксельный фильтр не изменились.
+* `kalman_type` (включая UKF/AUKF) относится к пиксельной рамке. CV/CA
+  метрического фильтра линейны, CTRV — EKF; UKF из `kalman_type` для
+  метрической точки не используется.
 
 ### 6.6 Визуальные трекеры потерянных целей
 
@@ -772,8 +842,9 @@ Python-обёртка, `async_detector`, `BUILD_CARS_COUNTING`, `BUILD_ONNX_TENS
 | `src/mtracking/nms.h` | адаптер class-aware NMS (`nms3`) над `thirdparty/nms` |
 | `src/Tracker/BaseTracker.*` | `BaseTracker`, `CTracker`, фабрика |
 | `src/Tracker/track.*` | `CTrack`: фильтр, дистанции, статика, внешний трекер |
-| `src/Tracker/trajectory.h` | `Trace`, `TrackingObject`, LS-аппроксимация |
+| `src/Tracker/trajectory.h` | `Trace`, `TrackingObject` |
 | `src/Tracker/Kalman.*` | `TKalmanFilter` |
+| `src/Tracker/MetricKalmanFilter.*` | метрический фильтр точки на земле (ENU) |
 | `src/Tracker/TrackerSettings.*` | конфиг + INI |
 | `src/Tracker/ShortPathCalculator.*` | фабрика решателей назначения |
 | `src/Tracker/HungarianAlg/HungarianAlg.cpp` | Манкерс |

@@ -281,6 +281,11 @@ PYBIND11_MODULE(pymtracking, m)
             .def_readwrite("useAcceleration", &TrackerSettings::m_useAcceleration)
             .def_readwrite("distThres", &TrackerSettings::m_distThres)
             .def_readwrite("distThresLocalCartesian", &TrackerSettings::m_distThresLocalCartesian)
+            .def_readwrite("metricPositionSigma", &TrackerSettings::m_metricPositionSigma)
+            .def_readwrite("metricAccelSigma", &TrackerSettings::m_metricAccelSigma)
+            .def_readwrite("metricJerkSigma", &TrackerSettings::m_metricJerkSigma)
+            .def_readwrite("metricUseTurnRate", &TrackerSettings::m_metricUseTurnRate)
+            .def_readwrite("metricYawAccelSigma", &TrackerSettings::m_metricYawAccelSigma)
             .def_readwrite("minAreaRadiusPix", &TrackerSettings::m_minAreaRadiusPix)
             .def_readwrite("minAreaRadiusK", &TrackerSettings::m_minAreaRadiusK)
             .def_readwrite("maximumAllowedLostTime", &TrackerSettings::m_maximumAllowedLostTime)
@@ -309,12 +314,31 @@ PYBIND11_MODULE(pymtracking, m)
             .def("brect", &cv::RotatedRect::boundingRect, "Return the axis-aligned bounding rectangle.");
 
     py::class_<CRegion>(m, "CRegion",
-            "A detection region: bounding rect, optional type and confidence.")
+            "A detection region: bounding rect, optional type, confidence and "
+            "calibrated local ENU ground point.")
             .def(py::init<>(), "Create an empty region.")
             .def(py::init<const cv::Rect&>(), py::arg("rect"), "Create a region from an axis-aligned rect.")
             .def_readwrite("brect", &CRegion::m_brect)
             .def_readwrite("type", &CRegion::m_type)
-            .def_readwrite("confidence", &CRegion::m_confidence);
+            .def_readwrite("confidence", &CRegion::m_confidence)
+            .def("SetLocalCartesian",
+                 [](CRegion& region, double east, double north)
+                 {
+                     region.SetLocalCartesian(cv::Point2d(east, north));
+                 },
+                 py::arg("east"), py::arg("north"),
+                 "Set the calibrated ground point in the local ENU plane (metres).")
+            .def_property_readonly("hasLocalCartesian",
+                 [](const CRegion& region) { return region.m_hasLocalCartesian; },
+                 "True when SetLocalCartesian() was called.")
+            .def_property_readonly("localCartesian",
+                 [](const CRegion& region) -> py::object
+                 {
+                     if (!region.m_hasLocalCartesian)
+                         return py::none();
+                     return py::make_tuple(region.m_localCartesian.x, region.m_localCartesian.y);
+                 },
+                 "Local ENU ground point (east, north) in metres, or None.");
 
     py::class_<TrackingObject>(m, "TrackingObject",
             "One tracked object: ID, geometry, velocity, type and static/out-of-frame flags.")
@@ -350,8 +374,88 @@ PYBIND11_MODULE(pymtracking, m)
             .def_property_readonly("velocity", [](const TrackingObject& object)
             {
                 return py::make_tuple(object.m_velocity[0], object.m_velocity[1]);
-            }, "Velocity as (vx, vy) in pixels per second.")
-            .def_readwrite("speedMps", &TrackingObject::m_speedMps);
+            }, "Image-space velocity as (vx, vy) in pixels per filter step.")
+            .def_readwrite("speedMps", &TrackingObject::m_speedMps)
+            .def_property_readonly("hasLocalPosition",
+                 [](const TrackingObject& object) { return object.m_hasLocalPosition; },
+                 "True when the metric Kalman filter has a ground-point estimate.")
+            .def_property_readonly("positionLocal",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasLocalPosition)
+                         return py::none();
+                     return py::make_tuple(object.m_positionLocal.x, object.m_positionLocal.y);
+                 },
+                 "Metric ground-point estimate (east, north) in metres, or None.")
+            .def_property_readonly("positionLocalCov",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasLocalPosition)
+                         return py::none();
+                     const cv::Matx22d& c = object.m_positionLocalCov;
+                     return py::make_tuple(py::make_tuple(c(0, 0), c(0, 1)),
+                                           py::make_tuple(c(1, 0), c(1, 1)));
+                 },
+                 "2x2 position covariance in the local ENU plane, (m^2), or None.")
+            .def_property_readonly("hasLocalVelocity",
+                 [](const TrackingObject& object) { return object.m_hasLocalVelocity; },
+                 "True when the metric Kalman filter has a velocity estimate.")
+            .def_property_readonly("velocityLocal",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasLocalVelocity)
+                         return py::none();
+                     return py::make_tuple(object.m_velocityLocal[0], object.m_velocityLocal[1]);
+                 },
+                 "Metric velocity vector (east, north) in m/s, or None.")
+            .def_property_readonly("velocityLocalCov",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasLocalVelocity)
+                         return py::none();
+                     const cv::Matx22d& c = object.m_velocityLocalCov;
+                     return py::make_tuple(py::make_tuple(c(0, 0), c(0, 1)),
+                                           py::make_tuple(c(1, 0), c(1, 1)));
+                 },
+                 "2x2 velocity covariance in the local ENU plane, ((m/s)^2), or None.")
+            .def_property_readonly("hasCourse",
+                 [](const TrackingObject& object) { return object.m_hasCourse; },
+                 "True when the direction of motion is observable (speed above threshold).")
+            .def_property_readonly("courseRad",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasCourse)
+                         return py::none();
+                     return py::float_(object.m_courseRad);
+                 },
+                 "Course over ground in radians (direction of the metric velocity vector), or None.")
+            .def_property_readonly("courseVarRad2",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasCourse)
+                         return py::none();
+                     return py::float_(object.m_courseVarRad2);
+                 },
+                 "Course variance in rad^2, or None.")
+            .def_property_readonly("hasYawRate",
+                 [](const TrackingObject& object) { return object.m_hasYawRate; },
+                 "True when the metric CTRV model is enabled and a yaw rate is available.")
+            .def_property_readonly("yawRateRadps",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasYawRate)
+                         return py::none();
+                     return py::float_(object.m_yawRateRadps);
+                 },
+                 "Estimated yaw rate in rad/s, or None.")
+            .def_property_readonly("yawRateVarRadps2",
+                 [](const TrackingObject& object) -> py::object
+                 {
+                     if (!object.m_hasYawRate)
+                         return py::none();
+                     return py::float_(object.m_yawRateVarRadps2);
+                 },
+                 "Yaw-rate variance in (rad/s)^2, or None.");
 
     py::class_<BaseTracker> mtracker(m, "MTracker",
             "Multiple-object tracker. Construct with settings and fps, call Update() once "
