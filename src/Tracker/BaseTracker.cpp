@@ -5,6 +5,8 @@
 #include "byte_track/BYTETracker.h"
 #include "ShortPathCalculator.h"
 #include "EmbeddingsCalculator.hpp"
+#include "GlobalMotionCompensation.h"
+#include "GmcTracker.h"
 #include "track.h"
 
 ///
@@ -27,11 +29,15 @@ public:
     void GetTracks(std::vector<TrackingObject>& tracks) const override;
     void GetRemovedTracks(std::vector<track_id_t>& trackIDs) const override;
 
+    bool SupportsCameraMotion() const override;
+    void SetCameraMotion(const cv::Matx23d& warp) override;
+
 private:
     TrackerSettings m_settings;
 
 	tracks_t m_tracks;
     time_point_t m_lastFrameTime;
+    cv::Matx23d m_pendingWarp = IdentityCameraMotion();
 
     track_id_t m_nextTrackID;
     std::vector<track_id_t> m_removedObjects;
@@ -236,6 +242,28 @@ void CTracker::Update(const regions_t& regions, cv::UMat currFrame, time_point_t
 {
     const bool useLocalCartesian = m_settings.m_distType[tracking::DistLocalCartesian] > 0.0f;
     Update(regions, currFrame, frameTime, useLocalCartesian ? tracking::DistLocalCartesian : tracking::DistJaccard);
+}
+
+///
+/// \brief CTracker::Update
+/// \param regions
+/// \param currFrame
+/// \param frameTime
+/// \param distType
+///
+bool CTracker::SupportsCameraMotion() const
+{
+#ifdef USE_OCV_UKF
+    // The OpenCV UKF exposes no state setter, so its state cannot be warped.
+    return m_settings.m_kalmanType == tracking::KalmanLinear;
+#else
+    return true;
+#endif
+}
+
+void CTracker::SetCameraMotion(const cv::Matx23d& warp)
+{
+    m_pendingWarp = warp;
 }
 
 ///
@@ -583,6 +611,7 @@ void CTracker::UpdateTrackingState(const regions_t& regions,
 #endif
 #endif
 
+    m_pendingWarp = IdentityCameraMotion();
 }
 
 ///
@@ -617,6 +646,11 @@ void CTracker::CreateDistaceMatrix(const regions_t& regions,
 			track->KalmanPredictRect();
 		else
 			track->KalmanPredictPoint();
+
+        // Global motion compensation: move the predicted/association geometry
+        // from the previous frame into the current frame before matching.
+        if (!IsIdentityCameraMotion(m_pendingWarp))
+            track->ApplyCameraMotion(m_pendingWarp);
 
         constexpr bool DIST_LOGS = false;
 
@@ -973,8 +1007,8 @@ track_t CTracker::GetEllipseDist(const CTrack& trackRef, const CRegion& reg)
 
 	if (m_settings.m_minAreaRadiusPix <= 0)
 	{
-		minRadius.width = m_settings.m_minAreaRadiusK * trackRef.LastRegion().m_rrect.size.width;
-		minRadius.height = m_settings.m_minAreaRadiusK * trackRef.LastRegion().m_rrect.size.height;
+		minRadius.width = m_settings.m_minAreaRadiusK * trackRef.AssocRegion().m_rrect.size.width;
+		minRadius.height = m_settings.m_minAreaRadiusK * trackRef.AssocRegion().m_rrect.size.height;
 	}
 	else
 	{
@@ -1066,7 +1100,10 @@ std::unique_ptr<BaseTracker> BaseTracker::CreateTracker(const TrackerSettings& s
                   << static_cast<int>(settings.m_tracker) << std::endl;
         return nullptr;
     }
-    return it->second(settings, fps);
+    auto tracker = it->second(settings, fps);
+    if (tracker && settings.m_gmcSettings.m_enable && settings.m_gmcSettings.m_method != "none")
+        tracker = std::make_unique<GmcTracker>(std::move(tracker), settings.m_gmcSettings);
+    return tracker;
 }
 
 } // namespace mtracking

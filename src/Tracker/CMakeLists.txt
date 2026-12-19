@@ -18,7 +18,9 @@ set(tracker_sources
              byte_track/BYTETracker.cpp
              byte_track/KalmanFilter.cpp
              byte_track/lapjv.cpp
-             byte_track/STrack.cpp)
+             byte_track/STrack.cpp
+             GlobalMotionCompensation.cpp
+             GmcTracker.cpp)
 
 set(tracker_headers
              BaseTracker.h
@@ -34,7 +36,9 @@ set(tracker_headers
              byte_track/BYTETracker.h
              byte_track/KalmanFilter.h
              byte_track/lapjv.h
-             byte_track/STrack.h)
+             byte_track/STrack.h
+             GlobalMotionCompensation.h
+             GmcTracker.h)
 
 # Public API (installed, self-contained). Internal headers below (track.h,
 # Kalman.h, ShortPathCalculator.h, EmbeddingsCalculator.hpp, HungarianAlg/,

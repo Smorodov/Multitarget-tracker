@@ -95,9 +95,19 @@ void byte_track::BYTETracker::GetRemovedTracks(std::vector<track_id_t>& trackIDs
 }
 
 ///
+void byte_track::BYTETracker::SetCameraMotion(const cv::Matx23d& warp)
+{
+    m_pendingWarp = warp;
+}
+
+///
 void byte_track::BYTETracker::Update(const regions_t& regions, cv::UMat /*currFrame*/, time_point_t frameTime)
 {
     m_lastFrameTime = frameTime;
+
+    const cv::Matx23d warp = m_pendingWarp;
+    m_pendingWarp = IdentityCameraMotion();
+    const bool hasCameraMotion = !IsIdentityCameraMotion(warp);
 
     ////////////////// Step 1: Get detections //////////////////
     frame_id_++;
@@ -130,10 +140,21 @@ void byte_track::BYTETracker::Update(const regions_t& regions, cv::UMat /*currFr
 
     strack_pool = jointStracks(active_stracks, lost_stracks_);
 
-    // Predict current pose by KF
+    // Predict current pose by KF and move it with the global camera motion
+    // before association.
     for (auto &strack : strack_pool)
     {
         strack->predict();
+        if (hasCameraMotion)
+            strack->ApplyCameraMotion(warp);
+    }
+
+    // Unconfirmed tracks are not Kalman-predicted in ByteTrack, but their
+    // association rectangles still need to follow the camera (step 4).
+    if (hasCameraMotion)
+    {
+        for (auto &strack : non_active_stracks)
+            strack->ApplyCameraMotion(warp);
     }
 
     ////////////////// Step 2: First association, with IoU //////////////////
@@ -467,12 +488,12 @@ std::vector<std::vector<float> > byte_track::BYTETracker::calcIouDistance(const 
     std::vector<cv::Rect2f> a_rects, b_rects;
     for (size_t i = 0; i < a_tracks.size(); i++)
     {
-        a_rects.push_back(a_tracks[i]->getRect());
+        a_rects.push_back(a_tracks[i]->getAssocRect());
     }
 
     for (size_t i = 0; i < b_tracks.size(); i++)
     {
-        b_rects.push_back(b_tracks[i]->getRect());
+        b_rects.push_back(b_tracks[i]->getAssocRect());
     }
 
     const auto ious = calcIous(a_rects, b_rects);

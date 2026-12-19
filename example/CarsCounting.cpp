@@ -536,6 +536,41 @@ bool CarsCounting::ReadGeobindings(cv::Size frameSize)
         }
     }
     m_logger->info("Readed {} geo poins and {} frame ppoints", geoPoints.size(), framePoints.size());
+
+    // Optional lens distortion model ([lens]): the frame pixels in
+    // geo_bind.ini are raw (distorted) while the exported model uses the
+    // calibration frame resolution; rescale it to the processed frame size.
+    LensDistortionModel lens;
+    if (reader.HasValue("lens", "k0") || reader.HasValue("lens", "k2") ||
+        reader.HasValue("lens", "k4"))
+    {
+        LensDistortionModel src;
+        src.enabled = true;
+        src.width = static_cast<int>(std::lround(reader.GetReal("lens", "width", frameSize.width)));
+        src.height = static_cast<int>(std::lround(reader.GetReal("lens", "height", frameSize.height)));
+        if (src.width <= 0 || src.height <= 0)
+        {
+            src.width = frameSize.width;
+            src.height = frameSize.height;
+        }
+        src.k0 = reader.GetReal("lens", "k0", 1.0);
+        src.k2 = reader.GetReal("lens", "k2", 0.0);
+        src.k4 = reader.GetReal("lens", "k4", 0.0);
+        src.cx = reader.GetReal("lens", "cx", src.width * 0.5);
+        src.cy = reader.GetReal("lens", "cy", src.height * 0.5);
+        if (src.Valid())
+        {
+            lens = src.ScaledTo(frameSize.width, frameSize.height);
+            m_logger->info("Lens model: k0={:.6g} k2={:.6g} k4={:.6g} center=({:.2f}, {:.2f}) (scaled from {}x{})",
+                lens.k0, lens.k2, lens.k4, lens.cx, lens.cy, src.width, src.height);
+        }
+        else
+        {
+            m_logger->critical("GeoBindFile {0}: invalid [lens] section ignored", m_geoBindFile);
+        }
+    }
+    m_geoParams.SetLensModel(lens);
+
     res = m_geoParams.SetKeyPoints(framePoints, geoPoints);
     m_logger->info("SetKeyPoints: {}", res);
 

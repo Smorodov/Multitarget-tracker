@@ -260,6 +260,39 @@ bool ParseTrackerSettings(const std::string& settingsFile, TrackerSettings& trac
         trackerSettings.m_byteTrackSettings.m_highThresh = static_cast<float>(reader.GetReal("tracking", "bytetrack_high_thresh", 0.5));
         trackerSettings.m_byteTrackSettings.m_matchThresh = static_cast<float>(reader.GetReal("tracking", "bytetrack_match_thresh", 0.8));
 
+        // Global motion compensation (camera motion), disabled by default.
+        trackerSettings.m_gmcSettings.m_enable = reader.GetInteger("gmc", "enable", 0) != 0;
+        const std::string gmcMethod = ToLower(Trim(reader.GetString("gmc", "method", "sparseOptFlow")));
+        if (gmcMethod == "none")
+        {
+            trackerSettings.m_gmcSettings.m_method = "none";
+        }
+        else if (gmcMethod == "sparseoptflow")
+        {
+            trackerSettings.m_gmcSettings.m_method = "sparseOptFlow";
+        }
+        else
+        {
+            std::cout << "ParseTrackerSettings: unknown [gmc] method '" << gmcMethod
+                      << "', using sparseOptFlow" << std::endl;
+            trackerSettings.m_gmcSettings.m_method = "sparseOptFlow";
+        }
+        trackerSettings.m_gmcSettings.m_downscale = std::clamp(static_cast<int>(
+            reader.GetInteger("gmc", "downscale", 2)), 1, 8);
+        trackerSettings.m_gmcSettings.m_maxCorners = std::max(10, static_cast<int>(
+            reader.GetInteger("gmc", "max_corners", 300)));
+        trackerSettings.m_gmcSettings.m_qualityLevel = std::clamp(
+            reader.GetReal("gmc", "quality_level", 0.01), 1e-4, 0.5);
+        trackerSettings.m_gmcSettings.m_minDistance = std::max(0.0,
+            reader.GetReal("gmc", "min_distance", 1.0));
+        trackerSettings.m_gmcSettings.m_blockSize = std::clamp(static_cast<int>(
+            reader.GetInteger("gmc", "block_size", 3)), 1, 15);
+        trackerSettings.m_gmcSettings.m_ransacReprojThreshold = std::max(0.1,
+            reader.GetReal("gmc", "ransac_reproj_threshold", 3.0));
+        trackerSettings.m_gmcSettings.m_minInlierRatio = std::clamp(
+            reader.GetReal("gmc", "min_inlier_ratio", 0.3), 0.0, 1.0);
+        trackerSettings.m_gmcSettings.m_maskDetections = reader.GetBoolean("gmc", "mask_detections", false);
+
         // Read detection settings (DetectorSettings base, roadmap M2)
         ParseDetectorSettings(reader, trackerSettings);
 

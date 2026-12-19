@@ -22,6 +22,9 @@ public:
     ~STrack() = default;
 
     const cv::Rect2f& getRect() const;
+    /// Rect of the last detection transformed into the current frame by the
+    /// accumulated camera motion; used only for IoU association.
+    cv::Rect2f getAssocRect() const;
     const STrackState& getSTrackState() const;
 
     const bool& isActivated() const;
@@ -38,6 +41,7 @@ public:
     void reActivate(const STrack &new_track, const size_t &frame_id, const int &new_track_id, time_point_t currTime); // new_track_id = -1
 
     void predict();
+    void ApplyCameraMotion(const cv::Matx23d& warp);
     void update(const STrack &new_track, const size_t &frame_id, time_point_t currTime);
 
     void markAsLost();
@@ -60,6 +64,7 @@ private:
     size_t tracklet_len_ = 0;
 
     Trace trace_;
+    cv::Matx23d camera_warp_{ 1, 0, 0, 0, 1, 0 };
 
     void updateRect();
 };

@@ -7,6 +7,7 @@
 
 #include "Circular_Code/CircVal.h"
 #include "Circular_Code/CircStat.h"
+#include "GlobalMotionCompensation.h"
 
 ///
 /// \brief CTrack
@@ -37,6 +38,7 @@ CTrack::CTrack(const CRegion& region,
       m_metricFilter(useAcceleration, metricAccelSigma, metricJerkSigma, metricPositionSigma,
                      metricUseTurnRate, metricYawAccelSigma),
       m_lastRegion(region),
+      m_assocRegion(region),
       m_predictionRect(region.m_rrect),
       m_predictedRRect(region.m_rrect),
       m_predictionPoint(region.m_rrect.center),
@@ -105,6 +107,7 @@ CTrack::CTrack(const CRegion& region,
       m_metricFilter(useAcceleration, metricAccelSigma, metricJerkSigma, metricPositionSigma,
                      metricUseTurnRate, metricYawAccelSigma),
       m_lastRegion(region),
+      m_assocRegion(region),
       m_predictionRect(region.m_rrect),
       m_predictedRRect(region.m_rrect),
       m_predictionPoint(region.m_rrect.center),
@@ -163,11 +166,11 @@ track_t CTrack::CalcDistCenter(const CRegion& reg) const
 track_t CTrack::CalcDistRect(const CRegion& reg) const
 {
     std::array<track_t, 5> diff;
-    diff[0] = reg.m_rrect.center.x - m_lastRegion.m_rrect.center.x;
-    diff[1] = reg.m_rrect.center.y - m_lastRegion.m_rrect.center.y;
-    diff[2] = static_cast<track_t>(m_lastRegion.m_rrect.size.width - reg.m_rrect.size.width);
-    diff[3] = static_cast<track_t>(m_lastRegion.m_rrect.size.height - reg.m_rrect.size.height);
-    diff[4] = static_cast<track_t>(m_lastRegion.m_rrect.angle - reg.m_rrect.angle);
+    diff[0] = reg.m_rrect.center.x - m_assocRegion.m_rrect.center.x;
+    diff[1] = reg.m_rrect.center.y - m_assocRegion.m_rrect.center.y;
+    diff[2] = static_cast<track_t>(m_assocRegion.m_rrect.size.width - reg.m_rrect.size.width);
+    diff[3] = static_cast<track_t>(m_assocRegion.m_rrect.size.height - reg.m_rrect.size.height);
+    diff[4] = static_cast<track_t>(m_assocRegion.m_rrect.angle - reg.m_rrect.angle);
 
     track_t dist = 0;
     for (size_t i = 0; i < diff.size(); ++i)
@@ -187,8 +190,8 @@ track_t CTrack::CalcDistRect(const CRegion& reg) const
 ///
 track_t CTrack::CalcDistJaccard(const CRegion& reg) const
 {
-    track_t intArea = static_cast<track_t>((reg.m_brect & m_lastRegion.m_brect).area());
-    track_t unionArea = static_cast<track_t>(reg.m_brect.area() + m_lastRegion.m_brect.area() - intArea + 1e-6);
+    track_t intArea = static_cast<track_t>((reg.m_brect & m_assocRegion.m_brect).area());
+    track_t unionArea = static_cast<track_t>(reg.m_brect.area() + m_assocRegion.m_brect.area() - intArea + 1e-6);
 
     return std::fabs(1 - intArea / unionArea);
 }
@@ -462,6 +465,8 @@ void CTrack::Update(const CRegion& region,
         //std::cout << m_lastRegion.m_brect << " - " << region.m_brect << std::endl;
 
         m_lastRegion = region;
+        m_assocRegion = region;
+        m_cameraWarp = IdentityCameraMotion();
         UpdateMetricFilter(region, currTime);
         m_trace.push_back(m_predictionPoint, region.m_rrect.center, currTime);
 
@@ -537,6 +542,8 @@ void CTrack::Update(const CRegion& region,
         //std::cout << m_lastRegion.m_brect << " - " << region.m_brect << std::endl;
 
         m_lastRegion = region;
+        m_assocRegion = region;
+        m_cameraWarp = IdentityCameraMotion();
         UpdateMetricFilter(region, currTime);
         m_trace.push_back(m_predictionPoint, m_lastRegion.m_rrect.center, currTime);
 
@@ -687,7 +694,7 @@ track_t CTrack::IsInsideArea(const Point_t& pt, const cv::RotatedRect& rrect) co
 ///
 track_t CTrack::WidthDist(const CRegion& reg) const
 {
-    const track_t w1 = m_lastRegion.m_rrect.size.width;
+    const track_t w1 = m_assocRegion.m_rrect.size.width;
     const track_t w2 = reg.m_rrect.size.width;
     const track_t hi = std::max(w1, w2);
     // Both (or one) sizes may be degenerate; avoid the 0/0 division and
@@ -704,7 +711,7 @@ track_t CTrack::WidthDist(const CRegion& reg) const
 ///
 track_t CTrack::HeightDist(const CRegion& reg) const
 {
-    const track_t h1 = m_lastRegion.m_rrect.size.height;
+    const track_t h1 = m_assocRegion.m_rrect.size.height;
     const track_t h2 = reg.m_rrect.size.height;
     const track_t hi = std::max(h1, h2);
     // See WidthDist: guard the degenerate 0/0 case (roadmap M8).
@@ -798,6 +805,15 @@ cv::RotatedRect CTrack::GetLastRect() const
 const CRegion& CTrack::LastRegion() const
 {
     return m_lastRegion;
+}
+
+///
+/// \brief CTrack::AssocRegion
+/// \return
+///
+const CRegion& CTrack::AssocRegion() const
+{
+    return m_assocRegion;
 }
 
 ///
@@ -941,6 +957,76 @@ void CTrack::KalmanPredictRect()
 void CTrack::KalmanPredictPoint()
 {
     m_kalman.GetPointPrediction();
+}
+
+///
+/// \brief CTrack::ApplyCameraMotion
+/// \param warp previous -> current frame affine transform
+/// \return false when the Kalman model cannot be warped (UKF)
+///
+bool CTrack::ApplyCameraMotion(const cv::Matx23d& warp)
+{
+    if (IsIdentityCameraMotion(warp))
+        return true;
+
+    if (!m_kalman.ApplyCameraMotion(warp))
+        return false;
+
+    double scale = 1.0;
+    double angleDeg = 0.0;
+    DecomposeCameraMotion(warp, scale, angleDeg);
+    if (!std::isfinite(scale) || !std::isfinite(angleDeg) || scale <= 0.0)
+        return false;
+
+    // The point-filter prediction cache is not touched by GetPointPrediction
+    // (it is filled by Update), so move it explicitly.
+    m_predictionPoint = WarpPoint(warp, m_predictionPoint);
+
+    switch (m_filterGoal)
+    {
+    case tracking::FilterGoal::FilterCenter:
+        // Only size and angle are kept in m_predictionRect for FilterCenter
+        // (the center comes from m_predictionPoint).
+        m_predictionRect.size.width = static_cast<float>(m_predictionRect.size.width * scale);
+        m_predictionRect.size.height = static_cast<float>(m_predictionRect.size.height * scale);
+        m_predictionRect.angle = static_cast<float>(NormalizeHalfTurnDeg(
+            static_cast<double>(m_predictionRect.angle) + angleDeg));
+        break;
+
+    case tracking::FilterGoal::FilterRect:
+        // The axis-aligned rect model stores [x, y, w, h]: move the center,
+        // scale the size and keep the box axis-aligned (same convention as
+        // TKalmanFilter::ApplyCameraMotion for modelKind 1).
+        {
+            const Point_t center = WarpPoint(warp, Point_t(m_predictionRect.center.x, m_predictionRect.center.y));
+            m_predictionRect.center = cv::Point2f(static_cast<float>(center.x), static_cast<float>(center.y));
+            m_predictionRect.size.width = static_cast<float>(m_predictionRect.size.width * scale);
+            m_predictionRect.size.height = static_cast<float>(m_predictionRect.size.height * scale);
+        }
+        break;
+
+    case tracking::FilterGoal::FilterRRect:
+        m_predictionRect = WarpRotatedRect(warp, m_predictionRect);
+        m_predictedRRect = WarpRotatedRect(warp, m_predictedRRect);
+        break;
+    }
+
+    // Keep the stored trajectory aligned with the moving image: each old point
+    // is expressed in the current frame coordinates.
+    for (size_t i = 0; i < m_trace.size(); ++i)
+    {
+        TrajectoryPoint& tp = m_trace.at(i);
+        tp.m_prediction = WarpPoint(warp, tp.m_prediction);
+        if (tp.m_hasRaw)
+            tp.m_raw = WarpPoint(warp, tp.m_raw);
+    }
+
+    // Association geometry uses the last detection transformed by the
+    // accumulated camera motion since that detection.
+    m_cameraWarp = ComposeCameraMotion(warp, m_cameraWarp);
+    m_assocRegion = WarpRegion(m_lastRegion, m_cameraWarp);
+
+    return true;
 }
 
 ///

@@ -1,7 +1,10 @@
 #include "STrack.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+
+#include "GlobalMotionCompensation.h"
 
 byte_track::STrack::STrack(const cv::Rect2f& rect, const float& score, objtype_t type, time_point_t currTime) :
     kalman_filter_(),
@@ -24,6 +27,13 @@ byte_track::STrack::STrack(const cv::Rect2f& rect, const float& score, objtype_t
 const cv::Rect2f& byte_track::STrack::getRect() const
 {
     return rect_;
+}
+
+cv::Rect2f byte_track::STrack::getAssocRect() const
+{
+    if (IsIdentityCameraMotion(camera_warp_))
+        return rect_;
+    return WarpRect2f(camera_warp_, rect_);
 }
 
 const byte_track::STrackState& byte_track::STrack::getSTrackState() const
@@ -92,6 +102,7 @@ void byte_track::STrack::activate(const size_t& frame_id, const size_t& track_id
 {
     kalman_filter_.initiate(mean_, covariance_, GetXyah(rect_));
 
+    camera_warp_ = cv::Matx23d(1, 0, 0, 0, 1, 0);
     updateRect();
 
     state_ = STrackState::Tracked;
@@ -111,6 +122,7 @@ void byte_track::STrack::reActivate(const STrack &new_track, const size_t &frame
 {
     kalman_filter_.update(mean_, covariance_, GetXyah(new_track.getRect()));
 
+    camera_warp_ = cv::Matx23d(1, 0, 0, 0, 1, 0);
     updateRect();
 
     state_ = STrackState::Tracked;
@@ -135,10 +147,67 @@ void byte_track::STrack::predict()
     kalman_filter_.predict(mean_, covariance_);
 }
 
+void byte_track::STrack::ApplyCameraMotion(const cv::Matx23d& warp)
+{
+    if (IsIdentityCameraMotion(warp))
+        return;
+
+    // Kalman state layout: [cx, cy, aspect, h, vx, vy, v_aspect, vh].
+    // Under a similarity transform the aspect ratio is invariant while the
+    // center/height/velocities follow the rotation and uniform scale.
+    double scale = 1.0;
+    double angleDeg = 0.0;
+    DecomposeCameraMotion(warp, scale, angleDeg);
+    if (!std::isfinite(scale) || !std::isfinite(angleDeg) || scale <= 0.0)
+        return;
+
+    const float s = static_cast<float>(scale);
+    const float r00 = static_cast<float>(warp(0, 0));
+    const float r01 = static_cast<float>(warp(0, 1));
+    const float r10 = static_cast<float>(warp(1, 0));
+    const float r11 = static_cast<float>(warp(1, 1));
+    const float tx = static_cast<float>(warp(0, 2));
+    const float ty = static_cast<float>(warp(1, 2));
+
+    cv::Matx<float, 8, 8> T = cv::Matx<float, 8, 8>::zeros();
+    T(0, 0) = r00;
+    T(0, 1) = r01;
+    T(1, 0) = r10;
+    T(1, 1) = r11;
+    T(2, 2) = 1.f;
+    T(3, 3) = s;
+    T(4, 4) = r00;
+    T(4, 5) = r01;
+    T(5, 4) = r10;
+    T(5, 5) = r11;
+    T(6, 6) = 1.f;
+    T(7, 7) = s;
+
+    KalmanFilter::StateMean newMean = mean_ * T.t();
+    newMean(0) += tx;
+    newMean(1) += ty;
+    mean_ = newMean;
+
+    const cv::Matx<float, 8, 8> newCov = T * covariance_ * T.t();
+    const cv::Matx<float, 8, 8> sym = (newCov + newCov.t()) * 0.5f;
+    covariance_ = sym;
+
+    for (size_t i = 0; i < trace_.size(); ++i)
+    {
+        TrajectoryPoint& tp = trace_.at(i);
+        tp.m_prediction = WarpPoint(warp, tp.m_prediction);
+        if (tp.m_hasRaw)
+            tp.m_raw = WarpPoint(warp, tp.m_raw);
+    }
+
+    camera_warp_ = ComposeCameraMotion(warp, camera_warp_);
+}
+
 void byte_track::STrack::update(const STrack &new_track, const size_t &frame_id, time_point_t currTime)
 {
     kalman_filter_.update(mean_, covariance_, GetXyah(new_track.getRect()));
 
+    camera_warp_ = cv::Matx23d(1, 0, 0, 0, 1, 0);
     updateRect();
 
     state_ = STrackState::Tracked;

@@ -147,6 +147,13 @@ public:
     cv::RotatedRect GetLastRect() const;
 
     const CRegion& LastRegion() const;
+    ///
+    /// \brief AssocRegion
+    /// Last detection geometry transformed into the current frame coordinates by
+    /// the accumulated camera motion. Used only by pixel-space association;
+    /// equals LastRegion() when camera motion compensation is inactive/identity.
+    ///
+    const CRegion& AssocRegion() const;
     objtype_t GetCurrType() const;
     double GetLostPeriod(time_point_t currTime) const;
     void ResetLostTime(time_point_t currTime);
@@ -168,6 +175,14 @@ public:
     void KalmanPredictPoint();
 
     ///
+    /// \brief ApplyCameraMotion
+    /// Transform Kalman state, prediction caches, association geometry and
+    /// trajectory from the previous frame into the current frame coordinates.
+    /// Returns false if the Kalman filter model cannot be warped (UKF).
+    ///
+    bool ApplyCameraMotion(const cv::Matx23d& warp);
+
+    ///
     /// \brief KalmanPredictLocal
     /// Propagate the metric ground-point filter to the current frame. Called
     /// before data association, so the metric prediction can be used for the
@@ -179,6 +194,8 @@ private:
     TKalmanFilter m_kalman;
     MetricKalmanFilter m_metricFilter;
     CRegion m_lastRegion;
+    CRegion m_assocRegion;
+    cv::Matx23d m_cameraWarp = cv::Matx23d(1, 0, 0, 0, 1, 0);
     Trace m_trace;
     cv::RotatedRect m_predictionRect;
     // Prediction published by KalmanPredictRect for the rotated-rect filter

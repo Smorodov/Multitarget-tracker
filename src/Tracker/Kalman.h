@@ -35,6 +35,12 @@ public:
     ///        for the linear Kalman filter. For UKF the matrices are left empty.
     void GetPredictionAndInnovCov(cv::Mat& innovCov, cv::Mat& predictedMeas) const;
 
+    /// \brief Apply a global camera motion (previous -> current frame affine
+    ///        transform) to the linear Kalman state, covariances and cached
+    ///        predictions. Returns false (and changes nothing) for the UKF,
+    ///        whose state is not exposed for modification.
+    bool ApplyCameraMotion(const cv::Matx23d& warp);
+
 private:
     cv::KalmanFilter m_linearKalman;
 #ifdef USE_OCV_UKF
