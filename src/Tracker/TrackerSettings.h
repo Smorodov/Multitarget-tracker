@@ -161,6 +161,39 @@ struct TrackerSettings : public DetectorSettings
     ByteTrackSettings m_byteTrackSettings;
 
     ///
+    /// \brief GmcSettings
+    /// Optional global motion compensation (camera motion) settings, shared by
+    /// UniversalTracker and ByteTrack. Filled from the [gmc] section of the
+    /// settings ini. Disabled by default so static-camera behaviour and
+    /// performance do not change.
+    ///
+    struct GmcSettings
+    {
+        bool m_enable = false;
+
+        /// Estimation method: "sparseOptFlow" (default) or "none".
+        std::string m_method = "sparseOptFlow";
+
+        /// Downscale factor for feature detection / optical flow (1 = full res).
+        int m_downscale = 2;
+
+        /// goodFeaturesToTrack parameters. 300 corners are plenty for a
+        /// 4-DOF similarity fit and keep the per-frame flow + RANSAC cost low.
+        int m_maxCorners = 300;
+        double m_qualityLevel = 0.01;
+        double m_minDistance = 1.0;
+        int m_blockSize = 3;
+
+        /// estimateAffinePartial2D RANSAC parameters and acceptance gate.
+        double m_ransacReprojThreshold = 3.0;
+        double m_minInlierRatio = 0.3;
+
+        /// Exclude detection boxes from the feature mask.
+        bool m_maskDetections = false;
+    };
+    GmcSettings m_gmcSettings;
+
+    ///
     /// \brief ClipSettings
     /// Optional ruCLIP zero-shot classification of detections. Filled from the
     /// [clip] section of the settings ini file; used only when the project is

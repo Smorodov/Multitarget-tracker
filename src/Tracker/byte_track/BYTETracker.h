@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BaseTracker.h"
+#include "GlobalMotionCompensation.h"
 
 #include "STrack.h"
 #include "lapjv.h"
@@ -23,6 +24,9 @@ public:
 
     void GetTracks(std::vector<TrackingObject>& tracks) const override;
     void GetRemovedTracks(std::vector<track_id_t>& trackIDs) const override;
+
+    bool SupportsCameraMotion() const override { return true; }
+    void SetCameraMotion(const cv::Matx23d& warp) override;
 
 private:
     std::vector<STrackPtr> jointStracks(const std::vector<STrackPtr> &a_tlist,
@@ -64,6 +68,7 @@ private:
     const size_t max_time_lost_ = 30;
 
     time_point_t m_lastFrameTime;
+    cv::Matx23d m_pendingWarp = IdentityCameraMotion();
     size_t frame_id_ = 0;
     size_t track_id_count_ = 0;
 

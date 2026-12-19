@@ -170,6 +170,12 @@ endif(MTRACKER_PYTHON)
 add_subdirectory(thirdparty)
 add_subdirectory(src)
 
+option(MT_BUILD_TESTS "Build the in-tree tests (gmc_tests)" OFF)
+if (MT_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
 
 # Create CMake config files for distribution
 set(INCLUDE_INSTALL_DIR include)

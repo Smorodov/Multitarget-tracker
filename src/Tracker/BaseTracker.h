@@ -50,6 +50,15 @@ public:
     virtual void GetRemovedTracks(std::vector<track_id_t>& trackIDs) const = 0;
 
     ///
+    /// \brief Camera motion compensation hook (global motion compensation).
+    /// Concentric trackers (UniversalTracker, ByteTrack) override both methods.
+    /// SetCameraMotion receives a previous->current frame affine transform that
+    /// is applied after Kalman prediction and before data association.
+    ///
+    virtual bool SupportsCameraMotion() const { return false; }
+    virtual void SetCameraMotion(const cv::Matx23d& /*warp*/) {}
+
+    ///
     /// \brief Factory signature and registry (roadmap M2: registry instead of
     /// a hard-coded switch). Built-in trackers are registered on first use.
     ///

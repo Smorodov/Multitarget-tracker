@@ -8,6 +8,7 @@
 ## Latest Features
 
 - Metric ground-point Kalman filter (local ENU): `TrackingObject` exposes the metric velocity vector, course, optional yaw rate and 2x2 position/velocity covariances, and `DistLocalCartesian` matches against the metric prediction (`[tracking] metric_*_sigma`, optional CTRV model)
+- Global motion compensation (GMC) for moving cameras: optional `[gmc]` section estimates a global similarity warp (sparse optical flow + RANSAC) and applies it to `UniversalTracker` and `ByteTrack` predictions/association; disabled by default, UKF models (`kalman_type` 1/2) run without compensation
 - VSR (video super-resolution) + closed-set classifier track post-processing: refine classes and filter false positives after ByteTrack (demo pipeline, `-DUSE_VSR=ON`, see the section below)
 - Add geographiclib for vehicles speed estimation [geographiclib/geographiclib](https://github.com/geographiclib/geographiclib)
 - Add YOLOE detection support [THU-MIG/yoloe](https://github.com/THU-MIG/yoloe)
@@ -258,6 +259,36 @@ tracker->GetTracks(tracks);
 
 `GetTracks` returns lightweight snapshots: `TrackingObject::m_trace` shares its
 storage copy-on-write, so copying tracks does not copy trajectory history.
+
+### Global Motion Compensation
+
+For moving cameras (drones, handheld or vehicle-mounted capture) enable
+global motion compensation in the optional `[gmc]` section of the settings
+INI (disabled by default). The tracker estimates a global similarity warp
+between consecutive frames (`sparseOptFlow`: Good Features To Track corners +
+pyramidal Lucas-Kanade optical flow + RANSAC `estimateAffinePartial2D` at
+half resolution) and applies it to Kalman predictions and association
+geometry of `UniversalTracker` (`CTracker`, linear Kalman) and `ByteTrack`.
+The ENU metric ground-point filter is never pixel-warped. On a static camera
+the estimate is identity and the behavior matches GMC off exactly. UKF
+models (`kalman_type = 1` or `2`) are not supported in v1: a warning is
+logged and tracking continues without compensation.
+
+```ini
+[gmc]
+enable = 1
+method = sparseOptFlow   # or none
+downscale = 2
+max_corners = 300
+quality_level = 0.01
+min_distance = 1.0
+block_size = 3
+ransac_reproj_threshold = 3.0
+min_inlier_ratio = 0.3
+mask_detections = false
+```
+
+See [`data/settings.ini`](data/settings.ini) for the annotated section.
 
 ### Python
 Build with `-DMTRACKER_PYTHON=ON` and use the `pymtracking` module

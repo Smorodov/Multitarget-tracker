@@ -21,6 +21,9 @@
   (OpenCV DNN, TensorRT) с обычными, повёрнутыми (OBB) и сегментационными
   моделями (YOLO разных версий, RF-DETR, D-FINE, YOLOE, RT-DETRv4);
 * два трекера: «универсальный» (`CTracker`) и ByteTrack (`byte_track::BYTETracker`);
+* глобальная компенсация движения камеры (GMC, секция `[gmc]`): оценка
+  similarity-преобразования между кадрами и его применение к предсказаниям
+  и ассоциации обоих трекеров (выключена по умолчанию);
 * глобальное сопоставление венгерским алгоритмом или LAPJV;
 * фильтры Калмана: линейный и (опционально) unscented/augmented UKF;
 * повторное обнаружение потерянных целей визуальными трекерами OpenCV
@@ -50,6 +53,8 @@
 │   │   ├── track.*                CTrack — состояние одной цели
 │   │   ├── trajectory.h           Trace, TrajectoryPoint, TrackingObject
 │   │   ├── Kalman.*               TKalmanFilter (linear/UKF, point/rect/rrect)
+│   │   ├── GlobalMotionCompensation.*  оценка/применение глобального движения камеры
+│   │   ├── GmcTracker.*           декоратор GMC над BaseTracker
 │   │   ├── TrackerSettings.*      настройки трекера И детектора + INI-парсер
 │   │   ├── ShortPathCalculator.*  стратегии назначения (Hungarian, LAPJV)
 │   │   ├── HungarianAlg/          реализация Манкерса
@@ -535,6 +540,43 @@ bbox-трекер даёт только центр: размер и угол б�
 дедупликация. Вход — `regions_t`, кадр игнорируется; выход — `TrackingObject`
 (без статики и без масок).
 
+### 6.8 Глобальная компенсация движения камеры (GMC)
+
+`GlobalMotionCompensation` (`src/Tracker/GlobalMotionCompensation.*`) оценивает
+similarity-преобразование `cv::Matx23d` между соседними кадрами методом
+`sparseOptFlow`: углы GFTT (`goodFeaturesToTrack`) + пирамидальный
+Лукас-Канаде + `estimateAffinePartial2D` (RANSAC), на кадре, уменьшенном в
+`downscale` раз, с пересчётом матрицы в полный масштаб. Точки кэшируются
+между кадрами как треки; при исчерпании/старении/отказе RANSAC выполняется
+повторная детекция. Маска может исключать боксы детекций
+(`mask_detections`). При пустом/маленьком/изменившем разрешение кадре или
+недостатке инлаеров возвращается тождественное преобразование (identity).
+
+`GmcTracker` (`src/Tracker/GmcTracker.*`) — декоратор `BaseTracker`,
+включаемый фабрикой `BaseTracker::CreateTracker` только при
+`settings.m_gmcSettings.m_enable && method != "none"`. Он оценивает warp по
+кадру до `Update` внутреннего трекера и передаёт его через хуки
+`BaseTracker::SupportsCameraMotion()`/`SetCameraMotion()`. При выключенном
+GMC декоратор не создаётся — поведение и производительность не меняются.
+
+Поддерживаются `CTracker`/`CTrack` (линейный Калман) и
+`byte_track::BYTETracker` (собственный `STrack`/`KalmanFilter`):
+* warp применяется после предсказания Калмана и до ассоциации; геометрия
+  ассоциации (регион `m_assocRegion` в `CTrack`, `getAssocRect()` в
+  `STrack`) и состояние/ковариации фильтра деформируются накопленным
+  смещением; накопление сбрасывается при обновлении/создании трека;
+* повороты прямоугольников нормализуются в `(-90, 90]` на публичных
+  кэшах (`WarpRotatedRect`), внутренние углы остаются непрерывными;
+* метрический ENU-фильтр `MetricKalmanFilter` не деформируется;
+* identity-warp — точный no-op;
+* UKF/AUKF (`USE_OCV_UKF`, `kalman_type = 1/2`): `SupportsCameraMotion()`
+  возвращает `false`, `GmcTracker` пишет предупреждение и работает без GMC.
+
+Настройки — опциональная секция `[gmc]` (`TrackerSettings::GmcSettings`):
+`enable` (0 по умолчанию), `method` (`sparseOptFlow`|`none`), `downscale`,
+`max_corners`, `quality_level`, `min_distance`, `block_size`,
+`ransac_reproj_threshold`, `min_inlier_ratio`, `mask_detections`.
+
 ## 7. Детекторы
 
 ### 7.1 Иерархия и фабрика
@@ -676,7 +718,7 @@ ONNX/TensorRT-бэкендом не поддерживаются: `YoloONNXImpl:
 
 ### 8.1 INI
 
-`ParseTrackerSettings` (`src/Tracker/TrackerSettings.cpp`) читает три раздела:
+`ParseTrackerSettings` (`src/Tracker/TrackerSettings.cpp`) читает разделы:
 
 ```ini
 [detection]
@@ -697,6 +739,11 @@ max_static_time, max_speed_for_static (m/s), bytetrack_*
 enable, variant, cls_engine, cls_names, cls_size, vsr_engine, vsr_k,
 vsr_lr_size, vsr_target_frame, msp_threshold, recheck_interval,
 min_object_side, dump
+
+[gmc]
+enable (0 по умолчанию), method (sparseOptFlow|none), downscale,
+max_corners, quality_level, min_distance, block_size,
+ransac_reproj_threshold, min_inlier_ratio, mask_detections
 ```
 
 Пустой/отсутствующий файл => `false`, используются значения по умолчанию.

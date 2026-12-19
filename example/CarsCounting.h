@@ -406,6 +406,97 @@ inline bool CheckPointsNotDegenerate(const std::vector<cv::Point2d>& pts, const 
 }
 
 ///
+/// \brief The LensDistortionModel class
+///
+/// Radial lens distortion measured by calibration_from_lines (models.dat):
+///   p_undist = c + (p_dist - c) * (k0 + k2*r^2 + k4*r^4), r = |p_dist - c|
+/// in the pixel coordinates of the calibrated frame resolution. The
+/// coefficients may be rescaled to another frame resolution (e.g. the video
+/// is processed at a different resolution than the calibration frame).
+///
+struct LensDistortionModel
+{
+	bool enabled = false;
+	int width = 0;          ///< resolution used for the k0/k2/k4/cx/cy values
+	int height = 0;
+	double k0 = 1.0;
+	double k2 = 0.0;
+	double k4 = 0.0;
+	double cx = 0.0;
+	double cy = 0.0;
+
+	bool Valid() const
+	{
+		return enabled && width > 0 && height > 0 &&
+			std::isfinite(k0) && std::isfinite(k2) && std::isfinite(k4) &&
+			std::isfinite(cx) && std::isfinite(cy);
+	}
+
+	/// Rescale from this model's resolution to (newWidth, newHeight).
+	LensDistortionModel ScaledTo(int newWidth, int newHeight) const
+	{
+		LensDistortionModel r = *this;
+		if (!Valid() || newWidth <= 0 || newHeight <= 0)
+			return r;
+		const double sx = static_cast<double>(newWidth) / static_cast<double>(width);
+		const double sy = static_cast<double>(newHeight) / static_cast<double>(height);
+		r.width = newWidth;
+		r.height = newHeight;
+		r.cx = cx * sx;
+		r.cy = cy * sy;
+		const double s2 = sx * sx;
+		r.k2 = k2 / s2;
+		r.k4 = k4 / (s2 * s2);
+		return r;
+	}
+
+	/// Distorted (raw camera) pixel -> undistorted pixel:
+	///   p_undist = c + (p_dist - c) * (k0 + k2*r_d^2 + k4*r_d^4)
+	cv::Point2d UndistortPoint(const cv::Point2d& raw) const
+	{
+		if (!Valid())
+			return raw;
+		const double dx = raw.x - cx, dy = raw.y - cy;
+		const double rd = std::hypot(dx, dy);
+		if (rd < 1e-12)
+			return cv::Point2d(cx, cy);
+		const double r2 = rd * rd;
+		const double A = k0 + k2 * r2 + k4 * r2 * r2;
+		return cv::Point2d(cx + dx * A, cy + dy * A);
+	}
+
+	/// Undistorted pixel -> distorted (raw camera) pixel:
+	/// solve r_d * A(r_d) = r_u by Newton iterations.
+	cv::Point2d DistortPoint(const cv::Point2d& undist) const
+	{
+		if (!Valid())
+			return undist;
+		const double dx = undist.x - cx, dy = undist.y - cy;
+		const double ru = std::hypot(dx, dy);
+		if (ru < 1e-12)
+			return cv::Point2d(cx, cy);
+		double rd = ru / (std::abs(k0) > 0.2 ? k0 : 1.0);
+		for (int it = 0; it < 30; ++it)
+		{
+			const double r2 = rd * rd;
+			const double f = rd * (k0 + k2 * r2 + k4 * r2 * r2) - ru;
+			const double df = k0 + 3.0 * k2 * r2 + 5.0 * k4 * r2 * r2;
+			if (std::abs(df) < 1e-9)
+				break;
+			const double next = rd - f / df;
+			if (!std::isfinite(next) || next <= 0.0)
+				break;
+			const double diff = std::abs(next - rd);
+			rd = next;
+			if (diff < 1e-7 * std::max(1.0, rd))
+				break;
+		}
+		const double s = rd / ru;
+		return cv::Point2d(cx + dx * s, cy + dy * s);
+	}
+};
+
+///
 /// \brief The GeoParams class
 ///
 template<typename T>
@@ -419,6 +510,21 @@ public:
 	GeoParams(const std::vector<cv::Point>& framePoints, const std::vector<cv::Point_<T>>& geoPoints)
 	{
 		SetKeyPoints(framePoints, geoPoints);
+	}
+
+	///
+	/// \brief Set the optional lens distortion model (already scaled to the frame).
+	/// It must be set before SetKeyPoints(); without it the behaviour is unchanged.
+	///
+	void SetLensModel(const LensDistortionModel& lens)
+	{
+		m_lens = lens;
+	}
+
+	///
+	const LensDistortionModel& LensModel() const
+	{
+		return m_lens;
 	}
 
 	///
@@ -452,7 +558,10 @@ public:
 		m_groundPoints.reserve(m_geoPoints.size());
 		for (size_t i = 0; i < m_framePoints.size(); ++i)
 		{
-			tmpPix.emplace_back(static_cast<double>(m_framePoints[i].x), static_cast<double>(m_framePoints[i].y));
+			// GCP frame coordinates are raw (distorted) pixels: the homography
+			// is estimated in undistorted pixel coordinates.
+			const cv::Point2d rawPix(static_cast<double>(m_framePoints[i].x), static_cast<double>(m_framePoints[i].y));
+			tmpPix.push_back(UndistortFramePoint(rawPix));
 			const cv::Point2d ground = m_plane.ToLocal(static_cast<double>(m_geoPoints[i].x), static_cast<double>(m_geoPoints[i].y));
 			tmpGround.push_back(ground);
 			m_groundPoints.emplace_back(static_cast<T>(ground.x), static_cast<T>(ground.y));
@@ -523,12 +632,13 @@ public:
 		const double maxGroundError = std::max(0.1, 0.01 * diagGround);
 		for (size_t i = 0; i < tmpPix.size(); ++i)
 		{
-			cv::Point2d ground;
-			cv::Point pix;
-			const bool groundOk = Pix2Ground(cv::Point(tmpPix[i].x, tmpPix[i].y), ground) &&
+			bool groundValid = false, pixValid = false;
+			const cv::Point2d ground = ProjectPoint(m_toGround, tmpPix[i], groundValid);
+			const cv::Point2d pixU = ProjectPoint(m_toPix, tmpGround[i], pixValid);
+			const bool groundOk = groundValid &&
 				cv::norm(ground - tmpGround[i]) <= maxGroundError;
-			const bool pixOk = Ground2Pix(tmpGround[i], pix) &&
-				cv::norm(cv::Point2d(pix.x, pix.y) - tmpPix[i]) <= maxPixError;
+			const bool pixOk = pixValid &&
+				cv::norm(pixU - tmpPix[i]) <= maxPixError;
 			if (!groundOk || !pixOk)
 			{
 				std::cerr << "SetKeyPoints: reprojection error is too big for the point "
@@ -572,7 +682,11 @@ public:
 		const cv::Vec<double, 3> p = m_toPix * g;
 		if (!ValidHomogeneousW(p[2]))
 			return false;
-		pix = cv::Point(cvRound(p[0] / p[2]), cvRound(p[1] / p[2]));
+		cv::Point2d undist(static_cast<double>(p[0] / p[2]), static_cast<double>(p[1] / p[2]));
+		// The homography maps to undistorted pixels; detections / frame points
+		// live in distorted raw pixels.
+		const cv::Point2d raw = m_lens.Valid() ? m_lens.DistortPoint(undist) : undist;
+		pix = cv::Point(cvRound(raw.x), cvRound(raw.y));
 		return true;
 	}
 
@@ -583,7 +697,11 @@ public:
 	///
 	bool Pix2Ground(const cv::Point& pix, cv::Point2d& ground) const
 	{
-		cv::Vec<double, 3> p(static_cast<double>(pix.x), static_cast<double>(pix.y), 1.0);
+		// pix is a raw (distorted) frame pixel: undistort it before applying
+		// the homography estimated in undistorted pixel coordinates.
+		const cv::Point2d undist = UndistortFramePoint(
+			cv::Point2d(static_cast<double>(pix.x), static_cast<double>(pix.y)));
+		cv::Vec<double, 3> p(undist.x, undist.y, 1.0);
 		const cv::Vec<double, 3> g = m_toGround * p;
 		if (!ValidHomogeneousW(g[2]))
 			return false;
@@ -662,6 +780,29 @@ public:
     }
 
 private:
+	///
+	/// \brief Homography projection with the w > 0 validity check.
+	///
+	static cv::Point2d ProjectPoint(const cv::Matx<double, 3, 3>& H,
+		const cv::Point2d& p, bool& ok)
+	{
+		cv::Vec<double, 3> v(p.x, p.y, 1.0);
+		const cv::Vec<double, 3> q = H * v;
+		ok = ValidHomogeneousW(q[2]);
+		if (!ok)
+			return cv::Point2d(0.0, 0.0);
+		return cv::Point2d(q[0] / q[2], q[1] / q[2]);
+	}
+
+	///
+	/// \brief Raw (distorted) frame pixel -> undistorted pixel.
+	///
+	cv::Point2d UndistortFramePoint(const cv::Point2d& raw) const
+	{
+		return m_lens.Valid() ? m_lens.UndistortPoint(raw) : raw;
+	}
+
+	LensDistortionModel m_lens;
 	std::vector<cv::Point> m_framePoints;
 	std::vector<cv::Point_<T>> m_geoPoints;       // Geographic coordinates: x = lat, y = lon
 	std::vector<cv::Point_<T>> m_groundPoints;    // Local plane coordinates (meters): x = East, y = North
